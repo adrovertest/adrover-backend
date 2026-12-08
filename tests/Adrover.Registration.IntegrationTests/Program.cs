@@ -169,6 +169,77 @@ try
     await ExpectStatus(await anonymous.PutAsJsonAsync($"/api/Advertisements/drafts/{id}", progress), HttpStatusCode.NotFound);
     await ExpectStatus(await Upload(anonymous, id, "video", "clip.mp4"), HttpStatusCode.Forbidden);
 
+    using var admin = new HttpClient { BaseAddress = client.BaseAddress };
+    var adminLogin = await Data<JsonElement>(await admin.PostAsJsonAsync("/api/v1/auth/admin-login",
+        new { email = "Admin@adrover.in", password = "NewExamplePassword1!" }));
+    admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminLogin.GetProperty("accessToken").GetString());
+    var account = new
+    {
+        fullName = "Created Client", email = "created@example.test",
+        phone = "919000000003", password = "StrongPass1!", role = "Client"
+    };
+    using var unsignedClient = new HttpClient { BaseAddress = client.BaseAddress };
+    await ExpectStatus(await unsignedClient.PostAsJsonAsync("/api/admin/accounts", account), HttpStatusCode.Unauthorized);
+    await ExpectStatus(await client.PostAsJsonAsync("/api/admin/accounts", account), HttpStatusCode.Forbidden);
+    await ExpectStatus(await admin.PostAsJsonAsync("/api/admin/accounts", new
+    {
+        fullName = "Weak Password", email = "weak@example.test",
+        phone = "919000000004", password = "weak", role = "SuperAdmin"
+    }), HttpStatusCode.BadRequest);
+    var maxPassword = "StrongPass1!" + new string('\u00e9', 30);
+    await ExpectStatus(await admin.PostAsJsonAsync("/api/admin/accounts", new
+    {
+        fullName = "Long Password", email = "long@example.test",
+        phone = "919000000006", password = maxPassword + "\u00e9", role = "Client"
+    }), HttpStatusCode.BadRequest);
+    await ExpectStatus(await admin.PostAsJsonAsync("/api/admin/accounts", new
+    {
+        fullName = "Long Password", email = "long@example.test",
+        phone = "919000000006", password = maxPassword, role = "Client"
+    }), HttpStatusCode.OK);
+    await ExpectStatus(await unsignedClient.PostAsJsonAsync("/api/v1/auth/login",
+        new { email = "long@example.test", password = maxPassword }), HttpStatusCode.OK);
+    var createdClient = await Data<JsonElement>(await admin.PostAsJsonAsync("/api/admin/accounts", account));
+    var createdClientId = createdClient.GetProperty("id").GetGuid();
+    Check(createdClient.GetProperty("role").GetString() == "Client", "Admin-created account must be a client");
+    await ExpectStatus(await admin.PostAsJsonAsync("/api/admin/accounts", account), HttpStatusCode.Conflict);
+    var createdAdmin = await Data<JsonElement>(await admin.PostAsJsonAsync("/api/admin/accounts", new
+    {
+        fullName = "Created Admin", email = "created-admin@example.test",
+        phone = "919000000005", password = "StrongPass1!", role = "SuperAdmin"
+    }));
+    Check(createdAdmin.GetProperty("role").GetString() == "SuperAdmin", "Admin-created admin must be a SuperAdmin");
+    await ExpectStatus(await unsignedClient.PostAsJsonAsync("/api/v1/auth/admin-login",
+        new { email = "created-admin@example.test", password = "StrongPass1!" }), HttpStatusCode.OK);
+    var draftRequest = new { name = "Admin-created draft", brand = "Created brand", targetArea = "Hyderabad", videoDurationSeconds = 15 };
+    var draftPath = $"/api/admin/clients/{createdClientId}/advertisements/drafts";
+    await ExpectStatus(await unsignedClient.PostAsJsonAsync(draftPath, draftRequest), HttpStatusCode.Unauthorized);
+    await ExpectStatus(await client.PostAsJsonAsync(draftPath, draftRequest), HttpStatusCode.Forbidden);
+    await ExpectStatus(await admin.PostAsJsonAsync($"/api/admin/clients/{Guid.NewGuid()}/advertisements/drafts", draftRequest), HttpStatusCode.NotFound);
+    var adminDraft = await Data<JsonElement>(await admin.PostAsJsonAsync(draftPath, draftRequest));
+    var adminDraftId = adminDraft.GetProperty("id").GetGuid();
+    Check(adminDraft.GetProperty("status").GetString() == "Draft" &&
+        adminDraft.GetProperty("clientId").GetGuid() == createdClientId, "Draft must belong to the selected client");
+    using var createdClientSession = new HttpClient { BaseAddress = client.BaseAddress };
+    await Login(createdClientSession, "created@example.test");
+    var resumedDraft = await Draft(createdClientSession, adminDraftId);
+    Check(resumedDraft.Progress.Name == "Admin-created draft" && !resumedDraft.HasVideo && !resumedDraft.HasBanner,
+        "Client must be able to resume the admin-created draft");
+    await ExpectStatus(await client.GetAsync($"/api/Advertisements/drafts/{adminDraftId}"), HttpStatusCode.NotFound);
+    await using (var scope = app.Services.CreateAsyncScope())
+    {
+        var db = scope.ServiceProvider.GetRequiredService<AdRoverDbContext>();
+        Check(await db.AuditLogs.AnyAsync(a => a.EntityId == adminDraftId.ToString() && a.Action == "Created client campaign draft"),
+            "Draft creation must be audited");
+        var accountAudit = await db.AuditLogs.SingleAsync(a => a.EntityId == createdClientId.ToString() && a.Action == "Created Client account");
+        Check(accountAudit.NewValues == null && accountAudit.OldValues == null, "Audit must not contain credentials");
+    }
+    if (args.Contains("--provisioning-only", StringComparer.Ordinal))
+    {
+        Console.WriteLine("PASS: admin account and client draft provisioning.");
+        return;
+    }
+
     storage.FailNextUpload = true;
     await ExpectStatus(await Upload(client, id, "video", "clip.mp4"), HttpStatusCode.InternalServerError);
     Check(!(await Draft(client, id)).HasVideo, "Failed upload must not mark asset saved");

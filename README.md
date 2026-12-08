@@ -74,6 +74,20 @@ refresh tokens; already-issued access tokens remain valid until they expire. It 
 automatically on API startup. Local settings store the password in plaintext; restrict access to
 that file and remove it when it is no longer needed.
 
+### SuperAdmin account and draft creation
+
+Authenticated SuperAdmins can use `POST /api/admin/accounts` to create a
+`Client` or `SuperAdmin`, providing `fullName`, `email`, `phone`, `password`
+and `role`. The existing registration password rules apply, with a 72 UTF-8 byte
+maximum. New SuperAdmins have full SuperAdmin permissions. Passwords are hashed
+and are never returned or included in the audit record; no invitation is sent.
+
+`POST /api/admin/clients/{clientId}/advertisements/drafts` creates a draft for an
+active client using `name`, `brand`, `targetArea` and `videoDurationSeconds`
+(an initial estimate). The client must upload the creative and finish setup and
+payment. Both operations require a SuperAdmin bearer token and create audit
+records. The existing registration draft schema is used; no migration is needed.
+
 ## Project Structure
 
 ```
