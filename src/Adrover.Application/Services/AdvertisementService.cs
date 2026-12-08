@@ -237,6 +237,9 @@ public class AdvertisementService : IAdvertisementService
 
         if (advertisement.Status != AdvertisementStatus.Approved)
             throw new Application.Exceptions.ValidationException("Only approved advertisements can be activated");
+        if (await _db.Payments.AnyAsync(p => p.AdvertisementId == id &&
+            p.PaymentMethod == "Cash" && p.Status == PaymentStatus.Refunded))
+            throw new Application.Exceptions.ValidationException("A campaign with a refunded cash payment cannot be activated.");
 
         advertisement.Status = AdvertisementStatus.Active;
         advertisement.ApprovedBy = adminName;
@@ -267,6 +270,9 @@ public class AdvertisementService : IAdvertisementService
         if (await _db.AdScreenAllocations.AnyAsync(a => a.AdvertisementId == id
             && (a.Status == "Sent" || a.Status == "Submitting" || a.Status == "Unconfirmed")))
             throw new Application.Exceptions.ValidationException("This campaign has external schedules. Reconcile or remove them before rejection and refund.");
+        if (await _db.Payments.AnyAsync(p => p.AdvertisementId == id &&
+            p.PaymentMethod == "Cash" && p.Status == PaymentStatus.Completed))
+            throw new Application.Exceptions.ValidationException("Return the cash and record the manual refund before rejecting this campaign.");
         if (advertisement.Status == AdvertisementStatus.Rejected
             && advertisement.RejectionReason != rejectionReason.Trim())
             throw new Application.Exceptions.ValidationException("Use the original rejection reason when retrying its refund.");

@@ -11,6 +11,8 @@ public class UserProfileDto
     public string Name { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public string Phone { get; set; } = string.Empty;
+    public string? BusinessName { get; set; }
+    public string? PreferredServiceArea { get; set; }
     public string Role { get; set; } = string.Empty;
     public string? ProfilePictureUrl { get; set; }
     public string? VehicleNumber { get; set; }

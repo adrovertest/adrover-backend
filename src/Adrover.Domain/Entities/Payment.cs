@@ -24,6 +24,10 @@ public class Payment
     public string OrderId { get; set; } = string.Empty;
     public string? PaymentId { get; set; }
     public string? Signature { get; set; }
+    public string? PaymentLinkId { get; set; }
+    public string? PaymentLinkUrl { get; set; }
+    public string? PaymentLinkStatus { get; set; }
+    public DateTime? PaymentLinkEmailSentAt { get; set; }
     
     public decimal Amount { get; set; }
     public string Currency { get; set; } = "INR";

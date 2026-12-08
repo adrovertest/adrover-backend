@@ -27,7 +27,7 @@ public class AdminProvisioningController(
         ? id : throw new Adrover.Domain.Exceptions.AuthenticationException("Invalid admin session.");
 
     [HttpPost("accounts")]
-    public async Task<IActionResult> CreateAccount(RegisterRequest request, CancellationToken ct)
+    public async Task<IActionResult> CreateAccount(AdminAccountRequest request, CancellationToken ct)
     {
         var adminId = AdminId;
         if ((request.Role != "Client" && request.Role != "SuperAdmin") || request.Advertisement != null)
@@ -36,6 +36,10 @@ public class AdminProvisioningController(
         request.Email = request.Email.Trim();
         request.Phone = request.Phone.Trim();
         request.FullName = request.FullName.Trim();
+        if (request.Role == "Client" &&
+            (string.IsNullOrWhiteSpace(request.BusinessName) || request.BusinessName.Trim().Length > 150 ||
+             string.IsNullOrWhiteSpace(request.PreferredServiceArea) || request.PreferredServiceArea.Trim().Length > 120))
+            return BadRequest(new ApiResponse<object> { Success = false, Message = "Enter the client's business and preferred service area." });
         var result = await validator.ValidateAsync(request, ct);
         if (Encoding.UTF8.GetByteCount(request.Password) > 72)
             return BadRequest(new ApiResponse<object> { Success = false, Message = "Password must not exceed 72 UTF-8 bytes." });
@@ -57,6 +61,8 @@ public class AdminProvisioningController(
             Id = Guid.NewGuid(), Email = request.Email, Phone = request.Phone,
             FullName = request.FullName, PasswordHash = passwords.HashPassword(request.Password),
             Role = request.Role == "SuperAdmin" ? UserRole.SuperAdmin : UserRole.Client,
+            BusinessName = request.Role == "Client" ? request.BusinessName!.Trim() : null,
+            PreferredServiceArea = request.Role == "Client" ? request.PreferredServiceArea!.Trim() : null,
             IsActive = true, CreatedAt = now
         };
         db.Users.Add(user);
@@ -106,6 +112,12 @@ public class AdminProvisioningController(
             Message = "Campaign draft created."
         });
     }
+}
+
+public class AdminAccountRequest : RegisterRequest
+{
+    public string? BusinessName { get; set; }
+    public string? PreferredServiceArea { get; set; }
 }
 
 public class AdminCampaignDraftRequest

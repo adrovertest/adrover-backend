@@ -10,6 +10,16 @@ namespace Adrover.Infrastructure.Services;
 
 public sealed record RazorpayOrder(string Id, int Amount, string Currency, string Status);
 public sealed record RazorpayRefund(string Id, string PaymentId, int Amount, string Currency, string Status);
+public sealed record RazorpayPaymentLink(
+    string Id, string Url, string ReferenceId, int Amount, string Currency, string Status,
+    string? OrderId, string? CapturedPaymentId);
+
+public interface IPaymentLinkGateway
+{
+    Task<RazorpayPaymentLink?> FindByReferenceAsync(string referenceId);
+    Task<RazorpayPaymentLink> CreateLinkAsync(int amount, string referenceId, string description, string email, string name);
+    Task<RazorpayPaymentLink> GetLinkAsync(string id);
+}
 
 public sealed record RazorpayPaymentDetails(
     string Id,
@@ -38,7 +48,7 @@ public interface IPaymentGatewayService
     Task<RazorpayRefund> GetRefundAsync(string paymentId, string refundId);
 }
 
-public class RazorpayPaymentService : IPaymentGatewayService
+public class RazorpayPaymentService : IPaymentGatewayService, IPaymentLinkGateway
 {
     private const string RazorpayApiUrl = "https://api.razorpay.com/v1";
     private readonly string _keyId;
@@ -60,6 +70,59 @@ public class RazorpayPaymentService : IPaymentGatewayService
     }
 
     public string KeyId => _keyId;
+
+    public async Task<RazorpayPaymentLink?> FindByReferenceAsync(string referenceId)
+    {
+        EnsureApiCredentials();
+        using var response = await SendAsync(HttpMethod.Get,
+            $"/payment_links?reference_id={Uri.EscapeDataString(referenceId)}", null, _keySecret);
+        using var document = await ReadJsonAsync(response);
+        var matches = document.RootElement.GetProperty("items").EnumerateArray().Select(ParsePaymentLink).ToList();
+        if (matches.Count > 1 || matches.Any(link => link.ReferenceId != referenceId))
+            throw new JsonException("Razorpay returned inconsistent payment links for the campaign.");
+        return matches.SingleOrDefault();
+    }
+
+    public async Task<RazorpayPaymentLink> CreateLinkAsync(int amount, string referenceId, string description, string email, string name)
+    {
+        EnsureApiCredentials();
+        using var response = await SendAsync(HttpMethod.Post, "/payment_links", new
+        {
+            amount, currency = "INR", accept_partial = false, reference_id = referenceId,
+            description, customer = new { email, name },
+            notify = new { email = false, sms = false }, reminder_enable = false
+        }, _keySecret);
+        using var document = await ReadJsonAsync(response);
+        return ParsePaymentLink(document.RootElement);
+    }
+
+    public async Task<RazorpayPaymentLink> GetLinkAsync(string id)
+    {
+        EnsureApiCredentials();
+        using var response = await SendAsync(HttpMethod.Get,
+            $"/payment_links/{Uri.EscapeDataString(id)}", null, _keySecret);
+        using var document = await ReadJsonAsync(response);
+        return ParsePaymentLink(document.RootElement);
+    }
+
+    private static RazorpayPaymentLink ParsePaymentLink(JsonElement root)
+    {
+        var paymentId = root.TryGetProperty("payments", out var payments) && payments.ValueKind == JsonValueKind.Array
+            ? payments.EnumerateArray().Where(p => GetStringOrNull(p, "status") == "captured")
+                .Select(p => GetStringOrNull(p, "payment_id")).SingleOrDefault()
+            : null;
+        var id = GetStringOrNull(root, "id");
+        var url = GetStringOrNull(root, "short_url");
+        var reference = GetStringOrNull(root, "reference_id");
+        var currency = GetStringOrNull(root, "currency");
+        var status = GetStringOrNull(root, "status");
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(reference) ||
+            string.IsNullOrWhiteSpace(currency) || string.IsNullOrWhiteSpace(status) ||
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new JsonException("Razorpay returned invalid payment link details.");
+        return new RazorpayPaymentLink(id, url!, reference, root.GetProperty("amount").GetInt32(),
+            currency, status, GetStringOrNull(root, "order_id"), paymentId);
+    }
 
     public async Task<RazorpayRefund> RefundPaymentAsync(string paymentId, int amount, string idempotencyKey)
     {

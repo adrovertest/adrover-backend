@@ -128,7 +128,7 @@ public sealed class CampaignRefundService(
             AdvertisementStatus = ad.Status.ToString(),
             Refunds = payments.Select(p => new CampaignRefundDto
             {
-                PaymentRecordId = p.Id, Amount = p.Amount, Currency = p.Currency,
+                PaymentRecordId = p.Id, Amount = p.Amount, Currency = p.Currency, PaymentMethod = p.PaymentMethod,
                 RefundId = p.Metadata.GetValueOrDefault(IdKey),
                 Status = p.Status == PaymentStatus.Refunded ? "Processed" : p.Metadata.GetValueOrDefault(StatusKey) ?? "NotRequested",
                 Error = p.Metadata.GetValueOrDefault(ErrorKey)

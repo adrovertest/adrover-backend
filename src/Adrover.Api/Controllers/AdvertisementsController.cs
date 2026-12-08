@@ -172,6 +172,20 @@ public class AdvertisementsController : ControllerBase
                     Errors = validation.Errors.Select(error => error.ErrorMessage).ToList()
                 });
             }
+            if (User.HasClaim(claim => claim.Type == "client_impersonation"))
+            {
+                var days = (request.EndDate.Date - request.StartDate.Date).Days + 1;
+                var today = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(5.5)).DateTime);
+                var dailyPlays = days > 0 ? request.TargetPlays / days : 0;
+                if (DateOnly.FromDateTime(request.StartDate) <= today || request.StartDate.Year > 9990 || days is < 7 or > 3650 ||
+                    request.TargetPlays % days != 0 || dailyPlays is < 1000 or > 10000000 ||
+                    dailyPlays % 1000 != 0 || request.AssignedCabs is not (10 or 20 or 30) ||
+                    request.ApprovalAmount != request.TargetPlays * RegistrationDraftWorkflow.PlayRate)
+                    return BadRequest(new ApiResponse<AdvertisementDto>
+                    {
+                        Success = false, Message = "Please check the campaign plan, start date and amount."
+                    });
+            }
             var advertisement = await _advertisementService.CreateAdvertisementAsync(clientId, request);
 
             return CreatedAtAction(nameof(GetAdvertisement), new { id = advertisement.Id }, new ApiResponse<AdvertisementDto>

@@ -553,7 +553,6 @@ public class AdminController : ControllerBase
     /// <summary>
     /// Get clients list for admin clients page
     /// </summary>
-    [AllowAnonymous]
     [HttpGet("clients")]
     public async Task<IActionResult> GetClients(
         [FromQuery] string? search,
@@ -584,7 +583,8 @@ public class AdminController : ControllerBase
                 query = query.Where(user =>
                     user.FullName.Contains(term)
                     || user.Email.Contains(term)
-                    || user.Phone.Contains(term));
+                    || user.Phone.Contains(term)
+                    || (user.BusinessName != null && user.BusinessName.Contains(term)));
             }
 
             var total = await query.CountAsync(cancellationToken);
@@ -596,10 +596,12 @@ public class AdminController : ControllerBase
                 .Select(user => new AdminClientListItemDto
                 {
                     ClientId = user.Id,
-                    ClientOrBusiness = user.FullName,
+                    ClientOrBusiness = user.BusinessName ?? user.FullName,
                     ContactName = user.FullName,
                     Email = user.Email,
-                    Phone = string.IsNullOrWhiteSpace(user.Phone) ? "Not provided" : user.Phone
+                    Phone = string.IsNullOrWhiteSpace(user.Phone) ? "Not provided" : user.Phone,
+                    BusinessName = user.BusinessName,
+                    PreferredServiceArea = user.PreferredServiceArea
                 })
                 .ToListAsync(cancellationToken);
 

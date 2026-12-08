@@ -172,6 +172,8 @@ public class UserService : IUserService
             Name = user.FullName,
             Email = user.Email,
             Phone = user.Phone,
+            BusinessName = user.BusinessName,
+            PreferredServiceArea = user.PreferredServiceArea,
             Role = user.Role.ToString(),
             ProfilePictureUrl = user.ProfileImageUrl,
             VehicleNumber = null, // TODO: Add VehicleNumber field to User entity if needed

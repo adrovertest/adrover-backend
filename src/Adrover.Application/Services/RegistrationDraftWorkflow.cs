@@ -8,6 +8,7 @@ namespace Adrover.Application.Services;
 
 public static class RegistrationDraftWorkflow
 {
+    public const decimal PlayRate = 0.30m;
     public static RegistrationDraftRequest ReadProgress(Advertisement ad) =>
         JsonSerializer.Deserialize<RegistrationDraftRequest>(ad.RegistrationProgress
             ?? throw new InvalidOperationException("Registration progress is missing."))
@@ -30,7 +31,7 @@ public static class RegistrationDraftWorkflow
         ad.EndDate = start.AddDays(days - 1);
         ad.TargetPlays = (long)days * dailyPlays;
         ad.AssignedCabs = cabs;
-        ad.ApprovalAmount = ad.TargetPlays * 0.30m;
+        ad.ApprovalAmount = ad.TargetPlays * PlayRate;
         ad.Description = $"{dailyPlays} plays per day x {days} days. Requested cabs: {cabs}.";
     }
 }

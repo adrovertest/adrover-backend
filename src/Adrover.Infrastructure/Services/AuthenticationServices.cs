@@ -12,6 +12,7 @@ namespace Adrover.Infrastructure.Services;
 public interface ITokenService
 {
     string GenerateAccessToken(User user);
+    string GenerateClientImpersonationToken(User client, Guid sessionId);
     string GenerateDriverAccessToken(Driver driver);
     string GenerateRefreshToken();
     ClaimsPrincipal? ValidateToken(string token);
@@ -59,10 +60,23 @@ public class TokenService : ITokenService
         });
     }
 
+    public string GenerateClientImpersonationToken(User client, Guid sessionId)
+    {
+        return GenerateToken(new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, client.Id.ToString()),
+            new(ClaimTypes.Email, client.Email),
+            new(ClaimTypes.Name, client.FullName),
+            new(ClaimTypes.Role, UserRole.Client.ToString()),
+            new("Phone", client.Phone),
+            new("client_impersonation", sessionId.ToString())
+        }, 15);
+    }
+
     public static string GetDriverVersion(string passwordHash) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(passwordHash)));
 
-    private string GenerateToken(List<Claim> claims)
+    private string GenerateToken(List<Claim> claims, int? expirationMinutes = null)
     {
         var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_secretKey));
         var credentials = new SigningCredentials(securityKey, SecurityAlgorithms.HmacSha256);
@@ -71,7 +85,7 @@ public class TokenService : ITokenService
             issuer: _issuer,
             audience: _audience,
             claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(_expirationMinutes),
+            expires: DateTime.UtcNow.AddMinutes(expirationMinutes ?? _expirationMinutes),
             signingCredentials: credentials
         );
 
