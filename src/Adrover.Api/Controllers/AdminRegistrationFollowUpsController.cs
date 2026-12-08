@@ -24,6 +24,9 @@ public sealed class AdminRegistrationFollowUpsController(
     private const string HistoryEntity = "ClientRegistrationFollowUp";
 
     [HttpGet("unfinished-registrations")]
+    [HttpGet("pending-registrations")]
+    [HttpGet("/admin/unfinished-registrations")]
+    [HttpGet("/admin/pending-registrations")]
     public async Task<IActionResult> List(
         [FromQuery] int pageNumber = 1,
         [FromQuery] int pageSize = 100,
@@ -34,11 +37,9 @@ public sealed class AdminRegistrationFollowUpsController(
             throw new BusinessLogicException("Choose a valid page number and page size (1-100).");
         Response.Headers.CacheControl = "no-store";
         var unpaid = db.Advertisements.AsNoTracking().Where(a =>
-            a.RegistrationProgress != null && a.Status == AdvertisementStatus.Draft
-            && (a.ApprovalAmount == 0 || a.PaidAmount < a.ApprovalAmount)
-            && !db.Payments.Any(p => p.AdvertisementId == a.Id && p.Status == PaymentStatus.Completed));
+            a.ContentState == "NotSubmitted");
         var clients = db.Users.AsNoTracking().Where(u =>
-            u.Role == UserRole.Client && unpaid.Any(a => a.ClientId == u.Id));
+            unpaid.Any(a => a.ClientId == u.Id));
         var total = await clients.CountAsync(ct);
         var page = await clients.OrderByDescending(u => u.CreatedAt).ThenBy(u => u.Id)
             .Skip((pageNumber - 1) * pageSize).Take(pageSize)
@@ -54,18 +55,21 @@ public sealed class AdminRegistrationFollowUpsController(
                 client.clientId, client.name, client.Email, client.Phone,
                 drafts = drafts.Where(a => a.ClientId == client.clientId).Select(a =>
                 {
-                    var progress = RegistrationDraftWorkflow.ReadProgress(a);
+                    var progress = a.RegistrationProgress != null
+                        ? RegistrationDraftWorkflow.ReadProgress(a)
+                        : null;
                     decimal? amount = a.ApprovalAmount > 0 ? a.ApprovalAmount :
-                        int.TryParse(progress.Days, out var days) && days >= 7 && days <= 3650
-                        && int.TryParse(progress.DailyPlays, out var plays) && plays >= 1000 && plays <= 10000000 && plays % 1000 == 0
+                        int.TryParse(progress?.Days, out var days) && days >= 7 && days <= 3650
+                        && int.TryParse(progress?.DailyPlays, out var plays) && plays >= 1000 && plays <= 10000000 && plays % 1000 == 0
                             ? (decimal)days * plays * 0.30m : null;
                     return new
                     {
-                        a.Id, a.Name, a.Brand, a.TargetArea, step = progress.Step,
+                        a.Id, a.Name, a.Brand, a.TargetArea, step = progress?.Step,
                         a.SubmittedAt, a.UpdatedAt, amount, a.PaidAmount,
                         balance = amount.HasValue ? Math.Max(0, amount.Value - a.PaidAmount) : (decimal?)null,
                         hasVideo = !string.IsNullOrWhiteSpace(a.VideoUrl),
-                        hasBanner = !string.IsNullOrWhiteSpace(a.ImageUrl)
+                        hasBanner = !string.IsNullOrWhiteSpace(a.ImageUrl),
+                        a.ContentState
                     };
                 }).ToArray()
             }).ToArray(),
