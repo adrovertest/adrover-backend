@@ -21,7 +21,7 @@ jobs:
       - name: Set up .NET Core
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.x'
+          dotnet-version: '10.0'
 
       - name: Build with dotnet
         run: dotnet build Adrover.Backend.sln --configuration Release
@@ -51,9 +51,9 @@ jobs:
       - name: Login to Azure
         uses: azure/login@v2
         with:
-          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_226F49641A624F27BFE1D10C7AAA2B34 }}
-          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_EFF03C18CA944AFFBB198587BE6C2C4B }}
-          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_845ED034D8294E9FB565E038EA800B5E }}
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_703CBD61DF484632ACAED4B9F51133AC }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_2BBC77C6163349EFB2148C5E22759950 }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_1E626E2804C348898252B9BB216AA274 }}
 
       - name: Deploy to Azure Web App
         id: deploy-to-webapp
