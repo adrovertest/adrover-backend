@@ -472,8 +472,8 @@ public sealed partial class DriversController(
 
     private static void ValidatePassword(string password)
     {
-        if (string.IsNullOrWhiteSpace(password) || password.Length < 12 || Encoding.UTF8.GetByteCount(password) > 72)
-            throw new BusinessLogicException("Generate a password of at least 12 characters and at most 72 bytes.");
+        if (string.IsNullOrWhiteSpace(password) || password.Length < 4 || Encoding.UTF8.GetByteCount(password) > 72)
+            throw new BusinessLogicException("Generate a password of at least 4 characters and at most 72 bytes.");
     }
 
     private static string? NormalizePhone(string phone)
