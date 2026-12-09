@@ -218,6 +218,8 @@ public class AuthController : ControllerBase
     [Authorize]
     public async Task<ActionResult<ApiResponse<object>>> Logout()
     {
+        if (User.HasClaim(claim => claim.Type == "client_impersonation"))
+            return BadRequest(new ApiResponse<object> { Success = false, Message = "End the client access session instead." });
         var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         if (!Guid.TryParse(userId, out var userGuid))
             throw new AuthenticationException("Invalid user ID");

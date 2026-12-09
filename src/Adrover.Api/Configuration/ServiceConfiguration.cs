@@ -10,6 +10,8 @@ using Microsoft.IdentityModel.Tokens;
 using Serilog;
 using System.Text;
 using System.Security.Claims;
+using Adrover.Domain.Entities;
+using Microsoft.AspNetCore.Routing;
 
 namespace Adrover.Api.Configuration;
 
@@ -46,6 +48,44 @@ public static class ServiceConfiguration
                 {
                     OnTokenValidated = async context =>
                     {
+                        var impersonation = context.Principal?.FindFirst("client_impersonation")?.Value;
+                        if (impersonation != null)
+                        {
+                            var subject = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+                            if (!Guid.TryParse(impersonation, out var sessionId) || !Guid.TryParse(subject, out var clientId))
+                            {
+                                context.Fail("Invalid client access session.");
+                                return;
+                            }
+                            var db = context.HttpContext.RequestServices.GetRequiredService<AdRoverDbContext>();
+                            var session = await db.ClientImpersonationSessions.AsNoTracking()
+                                .SingleOrDefaultAsync(s => s.Id == sessionId && s.ClientId == clientId);
+                            var admin = session == null ? null : await db.Users.AsNoTracking()
+                                .SingleOrDefaultAsync(u => u.Id == session.AdminId);
+                            var client = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == clientId);
+                            if (session == null || session.EndedAt != null || session.ExpiresAt <= DateTime.UtcNow ||
+                                admin == null || !admin.IsActive || admin.Role != UserRole.SuperAdmin ||
+                                TokenService.GetDriverVersion(admin.PasswordHash) != session.AdminVersion ||
+                                client == null || !client.IsActive || client.Role != UserRole.Client)
+                            {
+                                context.Fail("Client access session has expired.");
+                                return;
+                            }
+                            var request = context.HttpContext.Request;
+                            if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method) &&
+                                !HttpMethods.IsOptions(request.Method))
+                            {
+                                var route = (context.HttpContext.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "unknown route";
+                                db.AuditLogs.Add(new AuditLog
+                                {
+                                    Id = Guid.NewGuid(), UserId = session.AdminId,
+                                    Action = $"Client access attempt: {request.Method} {route}",
+                                    EntityName = "User", EntityId = clientId.ToString(), CreatedAt = DateTime.UtcNow
+                                });
+                                await db.SaveChangesAsync();
+                            }
+                            return;
+                        }
                         if (context.Principal?.FindFirst("driver_account")?.Value != "true")
                             return;
                         var id = context.Principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -55,8 +95,8 @@ public static class ServiceConfiguration
                             context.Fail("Invalid driver session.");
                             return;
                         }
-                        var db = context.HttpContext.RequestServices.GetRequiredService<AdRoverDbContext>();
-                        var driver = await db.Drivers.AsNoTracking()
+                        var driverDb = context.HttpContext.RequestServices.GetRequiredService<AdRoverDbContext>();
+                        var driver = await driverDb.Drivers.AsNoTracking()
                             .SingleOrDefaultAsync(d => d.Id == driverId);
                         if (driver == null || !driver.IsActive ||
                             TokenService.GetDriverVersion(driver.PasswordHash) != version)
@@ -103,6 +143,9 @@ public static class ServiceConfiguration
         ));
 
         services.AddHttpClient<IPaymentGatewayService, RazorpayPaymentService>();
+        services.AddHttpClient<IPaymentLinkGateway, RazorpayPaymentService>();
+        services.AddSingleton<PaymentLinkEmailSender>();
+        services.AddScoped<AdminCampaignPaymentService>();
 
         var azureSettings = configuration.GetSection("AzureBlob");
         services.AddSingleton<IFileStorageService>(new AzureBlobStorageService(

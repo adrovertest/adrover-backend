@@ -23,6 +23,7 @@ public class PaymentService : IPaymentService
     private readonly ILogger<PaymentService> _logger;
     private readonly AdRoverDbContext _db;
     private readonly CampaignRefundService _refunds;
+    private readonly AdminCampaignPaymentService _adminPayments;
 
     public PaymentService(
         IRepository<Payment> paymentRepository,
@@ -32,10 +33,12 @@ public class PaymentService : IPaymentService
         IPaymentGatewayService paymentGateway,
         ILogger<PaymentService> logger,
         AdRoverDbContext db,
-        CampaignRefundService refunds)
+        CampaignRefundService refunds,
+        AdminCampaignPaymentService adminPayments)
     {
         _db = db;
         _refunds = refunds;
+        _adminPayments = adminPayments;
         _paymentRepository = paymentRepository;
         _advertisementRepository = advertisementRepository;
         _userRepository = userRepository;
@@ -78,6 +81,8 @@ public class PaymentService : IPaymentService
             .OrderByDescending(p => p.CreatedAt).FirstOrDefault();
         if (existing != null)
         {
+            if (existing.PaymentLinkId != null || existing.OrderId == $"link_{advertisement.Id:N}")
+                throw new Application.Exceptions.ValidationException("This campaign uses a payment link. Use the existing link instead of creating another payment.");
             if (request.Amount != existing.Amount)
                 throw new Application.Exceptions.ValidationException("Amount must match the existing order amount");
             if (existing.Status is not (PaymentStatus.Completed or PaymentStatus.Refunded))
@@ -207,11 +212,22 @@ public class PaymentService : IPaymentService
     public async Task<PaymentDto> GetOrderStatusAsync(Guid userId, string orderId)
     {
         var order = await _db.Payments.Where(p => p.OrderId == orderId)
-            .Select(p => new { p.UserId, p.AdvertisementId }).SingleOrDefaultAsync();
+            .Select(p => new { p.UserId, p.AdvertisementId, p.PaymentLinkId, p.PaymentMethod }).SingleOrDefaultAsync();
         if (order?.AdvertisementId is not Guid campaignId)
             throw new NotFoundException("Payment order not found");
         if (order.UserId != userId)
             throw new AuthorizationException("You can only view your own payments");
+        if (order.PaymentLinkId != null)
+        {
+            await _adminPayments.SynchronizeLinkAsync(campaignId, order.PaymentLinkId);
+            var linkPayment = await _db.Payments.SingleAsync(p => p.AdvertisementId == campaignId);
+            return MapToPaymentDto(linkPayment);
+        }
+        if (order.PaymentMethod is "Cash" or "PaymentLink")
+        {
+            var recordedPayment = await _db.Payments.SingleAsync(p => p.OrderId == orderId);
+            return MapToPaymentDto(recordedPayment);
+        }
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
         await LockCampaign(campaignId);
@@ -264,6 +280,18 @@ public class PaymentService : IPaymentService
         {
             var root = document.RootElement;
             var eventName = root.GetProperty("event").GetString();
+            if (eventName == "payment_link.paid")
+            {
+                var linkEntity = root.GetProperty("payload").GetProperty("payment_link").GetProperty("entity");
+                var linkId = linkEntity.GetProperty("id").GetString();
+                var reference = linkEntity.GetProperty("reference_id").GetString();
+                if (string.IsNullOrWhiteSpace(linkId) || reference == null ||
+                    !reference.StartsWith("link_", StringComparison.Ordinal) ||
+                    !Guid.TryParseExact(reference[5..], "N", out var adId))
+                    throw new Application.Exceptions.ValidationException("Invalid payment link webhook.");
+                await _adminPayments.SynchronizeLinkAsync(adId, linkId);
+                return null;
+            }
             if (eventName is "refund.created" or "refund.processed" or "refund.failed")
             {
                 var refund = root.GetProperty("payload").GetProperty("refund").GetProperty("entity");

@@ -74,12 +74,14 @@ refresh tokens; already-issued access tokens remain valid until they expire. It 
 automatically on API startup. Local settings store the password in plaintext; restrict access to
 that file and remove it when it is no longer needed.
 
-### SuperAdmin account and draft creation
+### SuperAdmin account creation and client access
 
 Authenticated SuperAdmins can use `POST /api/admin/accounts` to create a
 `Client` or `SuperAdmin`, providing `fullName`, `email`, `phone`, `password`
 and `role`. The existing registration password rules apply, with a 72 UTF-8 byte
-maximum. New SuperAdmins have full SuperAdmin permissions. Passwords are hashed
+maximum. Client accounts additionally require `businessName` and
+`preferredServiceArea`. Apply `database/migrations/20261208-admin-client-profile.sql`
+before using this functionality. New SuperAdmins have full SuperAdmin permissions. Passwords are hashed
 and are never returned or included in the audit record; no invitation is sent.
 
 `POST /api/admin/clients/{clientId}/advertisements/drafts` creates a draft for an
@@ -87,6 +89,29 @@ active client using `name`, `brand`, `targetArea` and `videoDurationSeconds`
 (an initial estimate). The client must upload the creative and finish setup and
 payment. Both operations require a SuperAdmin bearer token and create audit
 records. The existing registration draft schema is used; no migration is needed.
+
+To enable temporary client access, apply
+`database/migrations/20261208-client-impersonation.sql` to the backend database.
+An active SuperAdmin can use `POST /api/client-access/{clientId}` with their
+admin password to obtain a 15-minute client access token for an active client.
+No client refresh token is issued. Each request checks that the session and both
+accounts remain active; admin password changes invalidate the session. Access
+starts, ends, and attempted changes are audited without request bodies.
+`POST /api/client-access/end` revokes the temporary session immediately.
+`POST /api/client-access/change-password` requires the admin password again and
+revokes the client's refresh tokens; existing access tokens remain valid until
+they expire. Both endpoints require the temporary client access token.
+
+Apply `database/migrations/20261208-admin-campaign-payments.sql` for admin
+payment options. During client access, admins can record cash received or
+generate a Razorpay payment link. The link and payment record are stored before
+email delivery; retrying after an unconfirmed outcome reuses the campaign
+reference and saved link. SMTP configuration is required for email. Configure
+the signed Razorpay webhook `payment_link.paid` event on
+`POST /api/Payments/webhook` to reconcile completed link payments, or refresh
+the link status from the client-access page. Link payments are checked against
+Razorpay before being marked paid. Cash refunds are made outside the system;
+rejection is blocked until a SuperAdmin records the returned cash with a note.
 
 ## Project Structure
 

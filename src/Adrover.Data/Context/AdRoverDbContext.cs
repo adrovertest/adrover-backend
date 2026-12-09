@@ -21,6 +21,7 @@ public class AdRoverDbContext : DbContext
     public DbSet<Notification> Notifications { get; set; } = null!;
     public DbSet<Enquiry> Enquiries { get; set; } = null!;
     public DbSet<AuditLog> AuditLogs { get; set; } = null!;
+    public DbSet<ClientImpersonationSession> ClientImpersonationSessions { get; set; } = null!;
     public DbSet<Driver> Drivers { get; set; } = null!;
     public DbSet<DriverAssignment> DriverAssignments { get; set; } = null!;
     public DbSet<DriverPlayback> DriverPlaybacks { get; set; } = null!;
@@ -46,6 +47,8 @@ public class AdRoverDbContext : DbContext
             entity.Property(e => e.Email).HasMaxLength(255).IsRequired();
             entity.Property(e => e.Phone).HasMaxLength(20).IsRequired();
             entity.Property(e => e.FullName).HasMaxLength(255).IsRequired();
+            entity.Property(e => e.BusinessName).HasMaxLength(150);
+            entity.Property(e => e.PreferredServiceArea).HasMaxLength(120);
             entity.Property(e => e.PasswordHash).IsRequired();
             entity.Property(e => e.ProfileImageUrl).HasMaxLength(500);
             
@@ -86,6 +89,14 @@ public class AdRoverDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.Token).IsUnique();
             entity.Property(e => e.Token).HasMaxLength(500).IsRequired();
+        });
+
+        modelBuilder.Entity<ClientImpersonationSession>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.AdminVersion).HasMaxLength(64).IsRequired();
+            entity.HasOne<User>().WithMany().HasForeignKey(e => e.AdminId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<User>().WithMany().HasForeignKey(e => e.ClientId).OnDelete(DeleteBehavior.Restrict);
         });
 
         // Advertisement configuration
@@ -139,9 +150,13 @@ public class AdRoverDbContext : DbContext
             entity.HasIndex(e => e.UserId);
             entity.HasIndex(e => e.OrderId).IsUnique();
             entity.HasIndex(e => e.PaymentId);
+            entity.HasIndex(e => e.PaymentLinkId).IsUnique().HasFilter("[PaymentLinkId] IS NOT NULL");
             entity.HasIndex(e => e.Status);
             entity.Property(e => e.OrderId).HasMaxLength(100).IsRequired();
             entity.Property(e => e.PaymentId).HasMaxLength(100);
+            entity.Property(e => e.PaymentLinkId).HasMaxLength(100);
+            entity.Property(e => e.PaymentLinkUrl).HasMaxLength(500);
+            entity.Property(e => e.PaymentLinkStatus).HasMaxLength(32);
             entity.Property(e => e.Signature).HasMaxLength(500);
             entity.Property(e => e.Currency).HasMaxLength(10).IsRequired();
             entity.Property(e => e.PaymentMethod).HasMaxLength(50).IsRequired();

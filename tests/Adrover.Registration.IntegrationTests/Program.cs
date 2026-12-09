@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,16 +20,19 @@ using Adrover.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-await InquiryRegressionChecks.RunAsync();
-if (args.Contains("--inquiry-only", StringComparer.Ordinal))
-    return;
+if (!args.Contains("--provisioning-only", StringComparer.Ordinal))
+{
+    await InquiryRegressionChecks.RunAsync();
+    if (args.Contains("--inquiry-only", StringComparer.Ordinal))
+        return;
 
-RunDailyPlayAllocatorChecks();
-RunCappedDailyPlayAllocatorChecks();
-RunCampaignSetupChecks();
-await WorkerRegressionChecks.RunAsync();
-if (args.Contains("--scheduler-only", StringComparer.Ordinal))
-    return;
+    RunDailyPlayAllocatorChecks();
+    RunCappedDailyPlayAllocatorChecks();
+    RunCampaignSetupChecks();
+    await WorkerRegressionChecks.RunAsync();
+    if (args.Contains("--scheduler-only", StringComparer.Ordinal))
+        return;
+}
 
 var databaseName = $"Adrover_RegistrationTests_{Guid.NewGuid():N}";
 var builder = WebApplication.CreateBuilder(args);
@@ -42,6 +46,12 @@ builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
 });
 builder.Services.AddApplicationServices(builder.Configuration);
 builder.Services.AddControllers().AddApplicationPart(typeof(AuthController).Assembly);
+builder.Services.AddRateLimiter(options =>
+    options.AddFixedWindowLimiter("client-access", limiter =>
+    {
+        limiter.PermitLimit = 100;
+        limiter.Window = TimeSpan.FromMinutes(1);
+    }));
 var gateway = new TestGateway();
 var storage = new TestStorage();
 builder.Services.Replace(ServiceDescriptor.Singleton<IPaymentGatewayService>(gateway));
@@ -50,6 +60,7 @@ await using var app = builder.Build();
 app.UseExceptionHandling();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 app.Urls.Add("http://127.0.0.1:0");
 try
@@ -58,6 +69,10 @@ try
     {
         var db = scope.ServiceProvider.GetRequiredService<AdRoverDbContext>();
         await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE [ClientImpersonationSessions]");
+        var clientAccessMigration = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "client-impersonation.sql"));
+        await db.Database.ExecuteSqlRawAsync(clientAccessMigration);
+        await db.Database.ExecuteSqlRawAsync(clientAccessMigration);
         var passwords = new PasswordService();
         try
         {
@@ -234,6 +249,90 @@ try
         var accountAudit = await db.AuditLogs.SingleAsync(a => a.EntityId == createdClientId.ToString() && a.Action == "Created Client account");
         Check(accountAudit.NewValues == null && accountAudit.OldValues == null, "Audit must not contain credentials");
     }
+    var accessPath = $"/api/client-access/{createdClientId}";
+    var accessRequest = new { adminPassword = "NewExamplePassword1!" };
+    await ExpectStatus(await unsignedClient.PostAsJsonAsync(accessPath, accessRequest), HttpStatusCode.Unauthorized);
+    await ExpectStatus(await client.PostAsJsonAsync(accessPath, accessRequest), HttpStatusCode.Forbidden);
+    await ExpectStatus(await admin.PostAsJsonAsync(accessPath, new { adminPassword = "WrongPassword1!" }), HttpStatusCode.Unauthorized);
+    await ExpectStatus(await admin.PostAsJsonAsync($"/api/client-access/{Guid.NewGuid()}", accessRequest), HttpStatusCode.NotFound);
+    var access = await Data<JsonElement>(await admin.PostAsJsonAsync(accessPath, accessRequest));
+    Check(access.GetProperty("clientId").GetGuid() == createdClientId &&
+          access.GetProperty("email").GetString() == "created@example.test",
+        "Client access must identify the selected client");
+    using var clientAccess = new HttpClient { BaseAddress = client.BaseAddress };
+    clientAccess.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", access.GetProperty("accessToken").GetString());
+    var accessedProfile = await Data<JsonElement>(await clientAccess.GetAsync("/api/Users/me"));
+    Check(accessedProfile.GetProperty("id").GetGuid() == createdClientId, "Client access must use the selected client's identity");
+    await ExpectStatus(await clientAccess.PostAsJsonAsync("/api/admin/accounts", account), HttpStatusCode.Forbidden);
+    await ExpectStatus(await clientAccess.GetAsync($"/api/Advertisements/drafts/{id}"), HttpStatusCode.NotFound);
+    await ExpectStatus(await clientAccess.PutAsJsonAsync("/api/Users/me", new { name = "Updated Client" }), HttpStatusCode.OK);
+    if (args.Contains("--provisioning-only", StringComparer.Ordinal))
+    {
+        await ExpectStatus(await clientAccess.PostAsJsonAsync("/api/Advertisements", new CreateAdvertisementRequest
+        {
+            Name = "Underpriced campaign", Brand = "Created brand", Description = "Complete campaign",
+            TargetArea = "Hyderabad", VideoDurationSeconds = 15, StartDate = DateTime.UtcNow.Date.AddDays(2),
+            EndDate = DateTime.UtcNow.Date.AddDays(8), TargetPlays = 7000, AssignedCabs = 10, ApprovalAmount = 1
+        }), HttpStatusCode.BadRequest);
+        var clientCampaign = await Data<AdvertisementDto>(await clientAccess.PostAsJsonAsync("/api/Advertisements", new CreateAdvertisementRequest
+        {
+            Name = "Admin client campaign", Brand = "Created brand", Description = "Complete campaign",
+            TargetArea = "Hyderabad", VideoDurationSeconds = 15, StartDate = DateTime.UtcNow.Date.AddDays(2),
+            EndDate = DateTime.UtcNow.Date.AddDays(8), TargetPlays = 7000, AssignedCabs = 10, ApprovalAmount = 2100
+        }));
+        Check(clientCampaign.ClientId == createdClientId && clientCampaign.Status == "PendingApproval",
+            "The admin-created campaign must be a non-draft owned by the selected client");
+        await ExpectStatus(await Upload(clientAccess, clientCampaign.Id, "video", "clip.mp4"), HttpStatusCode.OK);
+        await ExpectStatus(await Upload(clientAccess, clientCampaign.Id, "image", "banner.png"), HttpStatusCode.OK);
+        var paymentRequest = new { advertisementId = clientCampaign.Id, amount = 2100 };
+        var firstOrder = await Data<JsonElement>(await clientAccess.PostAsJsonAsync("/api/Payments/create-order", paymentRequest));
+        var repeatedOrder = await Data<JsonElement>(await clientAccess.PostAsJsonAsync("/api/Payments/create-order", paymentRequest));
+        var orderId = firstOrder.GetProperty("orderId").GetString()!;
+        Check(repeatedOrder.GetProperty("orderId").GetString() == orderId && gateway.OrderCount == 1,
+            "Retrying checkout must reuse the existing order");
+        gateway.Payments[orderId] = new RazorpayPaymentDetails("pay_admin", orderId, 210000, "INR", "captured", "upi", null, null);
+        await ExpectStatus(await clientAccess.PostAsJsonAsync("/api/Payments/verify",
+            new { orderId, paymentId = "pay_admin", signature = "valid" }), HttpStatusCode.OK);
+        await using var paymentScope = app.Services.CreateAsyncScope();
+        var paymentDb = paymentScope.ServiceProvider.GetRequiredService<AdRoverDbContext>();
+        var paidCampaign = await paymentDb.Advertisements.SingleAsync(a => a.Id == clientCampaign.Id);
+        var clientPayment = await paymentDb.Payments.SingleAsync(p => p.AdvertisementId == clientCampaign.Id);
+        Check(paidCampaign.PaidAmount == 2100 && clientPayment.UserId == createdClientId,
+            "The completed payment must be recorded for the selected client");
+    }
+    await ExpectStatus(await clientAccess.PostAsync("/api/v1/auth/logout", null), HttpStatusCode.BadRequest);
+    await ExpectStatus(await clientAccess.PostAsJsonAsync("/api/client-access/change-password",
+        new { adminPassword = "wrong", newPassword = "ChangedPass1!" }), HttpStatusCode.Unauthorized);
+    await ExpectStatus(await clientAccess.PostAsJsonAsync("/api/client-access/change-password",
+        new { adminPassword = "NewExamplePassword1!", newPassword = "ChangedPass1!" }), HttpStatusCode.OK);
+    await ExpectStatus(await unsignedClient.PostAsJsonAsync("/api/v1/auth/client-login",
+        new { email = "created@example.test", password = "ChangedPass1!" }), HttpStatusCode.OK);
+    await using (var scope = app.Services.CreateAsyncScope())
+    {
+        var db = scope.ServiceProvider.GetRequiredService<AdRoverDbContext>();
+        var actorId = await db.Users.Where(u => u.Email == "admin@adrover.in").Select(u => u.Id).SingleAsync();
+        Check(await db.AuditLogs.AnyAsync(a => a.UserId == actorId && a.Action == "Started client access" && a.EntityId == createdClientId.ToString()),
+            "Client access must be audited");
+        Check(await db.AuditLogs.AnyAsync(a => a.UserId == actorId && a.Action.StartsWith("Client access attempt: PUT ") && a.EntityId == createdClientId.ToString()),
+            "Client access changes must identify the admin and client");
+        Check(await db.AuditLogs.AnyAsync(a => a.Action == "Changed client password" && a.EntityId == createdClientId.ToString()
+            && a.OldValues == null && a.NewValues == null), "Password changes must be audited without credentials");
+    }
+    await ExpectStatus(await clientAccess.PostAsync("/api/client-access/end", null), HttpStatusCode.OK);
+    await ExpectStatus(await clientAccess.GetAsync("/api/Users/me"), HttpStatusCode.Unauthorized);
+    var secondAccess = await Data<JsonElement>(await admin.PostAsJsonAsync(accessPath, accessRequest));
+    clientAccess.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secondAccess.GetProperty("accessToken").GetString());
+    await using (var scope = app.Services.CreateAsyncScope())
+    {
+        var db = scope.ServiceProvider.GetRequiredService<AdRoverDbContext>();
+        var actor = await db.Users.SingleAsync(u => u.Email == "admin@adrover.in");
+        actor.IsActive = false;
+        await db.SaveChangesAsync();
+        await ExpectStatus(await clientAccess.GetAsync("/api/Users/me"), HttpStatusCode.Unauthorized);
+        actor.IsActive = true;
+        await db.SaveChangesAsync();
+    }
+    await ExpectStatus(await clientAccess.PostAsync("/api/client-access/end", null), HttpStatusCode.OK);
     if (args.Contains("--provisioning-only", StringComparer.Ordinal))
     {
         Console.WriteLine("PASS: admin account and client draft provisioning.");
