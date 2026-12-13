@@ -286,6 +286,28 @@ and fake storage/payment services. Restart a running API debug session after
 adding the new controller; no production deployment or schema change is performed
 by these tests.
 
+## Public campaign enquiries
+
+`POST /api/inquiries` validates and saves the enquiry before attempting the admin
+email. A successful response includes `inquiryId` and `status`: `accepted` means
+SMTP accepted the notification, `simulated` means development simulation sent no
+email, and `saved_notification_failed` means the enquiry is saved but the email
+failed or its outcome is uncertain. Do not retry a saved enquiry. SMTP acceptance
+does not guarantee inbox delivery. Check backend warning logs for notification
+failures; a lost connection or server error can also leave the submission outcome
+uncertain. Enquiries appear in the admin list even when email notification fails.
+
+Existing databases need `database/migrations/20261123-add-enquiries-note.sql` and
+`database/migrations/20261124-add-enquiries-business-name.sql` applied before
+using this flow. Enquiries notify only `Smtp:AdminEmail` by email; no SMS or
+WhatsApp is sent. Configure Zoho ZeptoMail's SMTP host for your account region,
+port 587 (STARTTLS) or 465 (SSL), `Smtp:Username`, `Smtp:Password`, and a Zoho
+verified `Smtp:FromEmail`. The customer's email is used as Reply-To. Configure
+these settings securely in the backend environment, including deployed instances;
+environment settings override appsettings. Development simulation sends no email.
+Missing schema or database connectivity can cause a 500; inspect backend logs
+rather than assuming a notification failure.
+
 ## Authentication Endpoints
 
 ### Client password recovery

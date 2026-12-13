@@ -689,6 +689,13 @@ public class AdminController : ControllerBase
     {
         try
         {
+            if (pageNumber < 1 || pageSize < 1 || pageSize > 100 || (long)(pageNumber - 1) * pageSize > int.MaxValue)
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    Error = new ErrorDetails { Code = "INVALID_REQUEST", Message = "Choose a valid page number and page size (1-100)." }
+                });
+            }
             var allEnquiries = _dbContext.Enquiries.AsNoTracking();
             var summary = new AdminEnquirySummaryDto
             {
@@ -749,8 +756,8 @@ public class AdminController : ControllerBase
                     Summary = summary,
                     Items = items,
                     Total = total,
-                    PageNumber = 1,
-                    PageSize = total
+                    PageNumber = pageNumber,
+                    PageSize = pageSize
                 },
                 Message = "Enquiries retrieved successfully"
             });
