@@ -251,6 +251,15 @@ public class PaymentService : IPaymentService
         var pagedItems = orderedPayments.Skip(skip).Take(pageSize).ToList();
 
         var items = pagedItems.Select(MapToPaymentDto).ToList();
+        var adIds = items.Where(i => i.AdvertisementId.HasValue).Select(i => i.AdvertisementId!.Value).Distinct().ToList();
+        if (adIds.Count > 0)
+        {
+            var names = (await _advertisementRepository.FindAsync(a => adIds.Contains(a.Id)))
+                .ToDictionary(a => a.Id, a => a.Name);
+            foreach (var item in items)
+                if (item.AdvertisementId is Guid id && names.TryGetValue(id, out var name))
+                    item.AdvertisementName = name;
+        }
 
         return new PaymentHistoryResponse
         {
@@ -477,7 +486,7 @@ public class PaymentService : IPaymentService
             Amount = payment.Amount,
             Currency = payment.Currency,
             Status = payment.Status.ToString(),
-            PaymentMethod = payment.PaymentMethod,
+            PaymentMethod = payment.PaymentMethod ?? string.Empty,
             CardLastFour = payment.CardLastFour,
             CardIssuer = payment.CardIssuer,
             CreatedAt = payment.CreatedAt,
