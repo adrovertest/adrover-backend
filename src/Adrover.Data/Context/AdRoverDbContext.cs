@@ -12,6 +12,8 @@ public class AdRoverDbContext : DbContext
 
     // DbSets
     public DbSet<User> Users { get; set; } = null!;
+    public DbSet<EmailOtp> EmailOtps { get; set; } = null!;
+    public DbSet<EmailOtpSend> EmailOtpSends { get; set; } = null!;
     public DbSet<RefreshToken> RefreshTokens { get; set; } = null!;
     public DbSet<Advertisement> Advertisements { get; set; } = null!;
     public DbSet<AdPlay> AdPlays { get; set; } = null!;
@@ -37,7 +39,24 @@ public class AdRoverDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-        
+
+        modelBuilder.Entity<EmailOtp>(entity =>
+        {
+            entity.HasKey(x => x.EmailKey);
+            entity.Property(x => x.EmailKey).HasMaxLength(64).IsUnicode(false);
+            entity.Property(x => x.CodeHash).HasMaxLength(64).IsUnicode(false).IsRequired();
+            entity.HasIndex(x => x.ExpiresAt);
+        });
+        modelBuilder.Entity<EmailOtpSend>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EmailKey).HasMaxLength(64).IsUnicode(false).IsRequired();
+            entity.Property(x => x.IpKey).HasMaxLength(64).IsUnicode(false).IsRequired();
+            entity.HasIndex(x => new { x.EmailKey, x.CreatedAt });
+            entity.HasIndex(x => new { x.IpKey, x.CreatedAt });
+            entity.HasIndex(x => x.CreatedAt);
+        });
+
         // User configuration
         modelBuilder.Entity<User>(entity =>
         {
