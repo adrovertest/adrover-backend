@@ -20,6 +20,30 @@ public sealed partial class DriversController
         return value.ToUniversalTime();
     }
 
+    private static DateTime UtcDateOrTimestamp(DateTime value)
+    {
+        if (value == default)
+            throw new BusinessLogicException("Provide a valid date or timestamp.");
+        return value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value.ToUniversalTime();
+    }
+
+    private static bool TryParsePaymentMonth(string paymentMonth, out DateTime monthStartUtc, out DateTime monthEndUtc)
+    {
+        if (DateTime.TryParseExact(paymentMonth, "yyyy-MM", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var month))
+        {
+            monthStartUtc = new DateTime(month.Year, month.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+            monthEndUtc = monthStartUtc.AddMonths(1).AddTicks(-1);
+            return true;
+        }
+
+        monthStartUtc = default;
+        monthEndUtc = default;
+        return false;
+    }
+
     private static DateTime ParseDate(string? value, DateTime fallback)
     {
         if (value == null) return fallback;

@@ -264,8 +264,10 @@ public class AdRoverDbContext : DbContext
         modelBuilder.Entity<DriverPayout>(entity =>
         {
             entity.HasIndex(e => e.TransactionId).IsUnique();
+            entity.Property(e => e.PaymentMonth).HasMaxLength(7);
             entity.Property(e => e.TransactionId).HasMaxLength(100);
             entity.Property(e => e.Amount).HasPrecision(18, 2);
+            entity.Property(e => e.Note).HasMaxLength(2000);
             entity.Property(e => e.Status).HasMaxLength(20);
             entity.Property(e => e.Reference).HasMaxLength(200);
             entity.HasOne<Driver>().WithMany().HasForeignKey(e => e.DriverId).OnDelete(DeleteBehavior.Restrict);

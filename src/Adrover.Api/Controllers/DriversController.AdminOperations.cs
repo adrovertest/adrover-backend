@@ -33,7 +33,21 @@ public sealed partial class DriversController
             assignments,
             earnings = await BuildEarningsAsync(driverId, "monthly", ct),
             payouts = await db.DriverPayouts.AsNoTracking().Where(p => p.DriverId == driverId)
-                .OrderByDescending(p => p.CreatedAt).ToListAsync(ct),
+                .OrderByDescending(p => p.CreatedAt)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.DriverId,
+                    p.TransactionId,
+                    p.Amount,
+                    p.Status,
+                    p.Reference,
+                    p.PeriodStart,
+                    p.PeriodEnd,
+                    p.ScheduledAt,
+                    p.PaidAt,
+                    p.CreatedAt
+                }).ToListAsync(ct),
             issues = issues.Select(i => new { summary = IssueSummary(i), i.Confirmed })
         });
     }
@@ -135,38 +149,56 @@ public sealed partial class DriversController
     }
 
     [HttpPost("{driverId:guid}/payouts")]
+    [HttpPost("{driverId:guid}/payment-details")]
     [Authorize(Roles = "SuperAdmin")]
     public async Task<IActionResult> CreateDriverPayout(Guid driverId, DriverPayoutRequest request, CancellationToken ct)
     {
-        request.PeriodStart = UtcTimestamp(request.PeriodStart);
-        request.PeriodEnd = UtcTimestamp(request.PeriodEnd);
-        request.ScheduledAt = UtcTimestamp(request.ScheduledAt);
+        if (string.IsNullOrWhiteSpace(request.PaymentMonth)
+            || !TryParsePaymentMonth(request.PaymentMonth.Trim(), out var monthStartUtc, out var monthEndUtc))
+            throw new BusinessLogicException("Enter payment month in yyyy-MM format.");
+
+        request.PeriodStart = monthStartUtc;
+        request.PeriodEnd = monthEndUtc;
+        request.ScheduledAt = UtcDateOrTimestamp(request.ScheduledAt);
+
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         if (!await db.Drivers.AnyAsync(d => d.Id == driverId && d.IsActive, ct))
             return NotFound(new { message = "Active driver not found." });
         if (request.TransactionId.Trim().Length == 0 || request.Amount != decimal.Round(request.Amount, 2)
-            || request.PeriodStart == default || request.PeriodEnd < request.PeriodStart
-            || request.PeriodEnd > DateTime.UtcNow || request.ScheduledAt == default)
-            throw new BusinessLogicException("Enter a transaction ID, an amount with at most two decimals, and a valid earned period and payout date.");
-        var earned = await db.DriverPlaybacks.Where(p => p.Assignment.DriverId == driverId)
-            .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
-        var reserved = await db.DriverPayouts.Where(p => p.DriverId == driverId && p.Status != "failed")
-            .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
-        var periodEarned = await db.DriverPlaybacks.Where(p => p.Assignment.DriverId == driverId
-            && p.PlayedAt >= request.PeriodStart && p.PlayedAt <= request.PeriodEnd)
-            .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
-        var periodReserved = await db.DriverPayouts.Where(p => p.DriverId == driverId && p.Status != "failed"
-            && p.PeriodStart <= request.PeriodEnd && p.PeriodEnd >= request.PeriodStart)
-            .SumAsync(p => (decimal?)p.Amount, ct) ?? 0m;
-        if (request.Amount > earned - reserved || request.Amount > periodEarned - periodReserved)
-            throw new BusinessLogicException("The payout exceeds unreserved earnings or earnings in the selected period.");
+            || string.IsNullOrWhiteSpace(request.Note)
+            || request.PeriodEnd < request.PeriodStart)
+            throw new BusinessLogicException("Enter month, transaction ID, amount, note, and a valid earned period and payout date.");
+        if (request.Amount <= 0)
+            throw new BusinessLogicException("Enter a payout amount greater than zero.");
         var payout = new DriverPayout
         {
-            Id = Guid.NewGuid(), DriverId = driverId, TransactionId = request.TransactionId.Trim(),
-            Amount = request.Amount, PeriodStart = request.PeriodStart, PeriodEnd = request.PeriodEnd,
+            Id = Guid.NewGuid(), DriverId = driverId, PaymentMonth = request.PaymentMonth.Trim(),
+            TransactionId = request.TransactionId.Trim(), Amount = request.Amount, Note = request.Note.Trim(),
+            PeriodStart = request.PeriodStart, PeriodEnd = request.PeriodEnd,
             ScheduledAt = request.ScheduledAt, CreatedAt = DateTime.UtcNow
         };
-        db.DriverPayouts.Add(payout);
+
+        var hasPaymentMonthAndNote = await db.Database.SqlQueryRaw<int>(
+            "SELECT CASE WHEN COL_LENGTH('dbo.DriverPayouts','PaymentMonth') IS NULL OR COL_LENGTH('dbo.DriverPayouts','Note') IS NULL THEN 0 ELSE 1 END AS [Value]")
+            .SingleAsync(ct) == 1;
+
+        if (hasPaymentMonthAndNote)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($@"
+INSERT INTO [dbo].[DriverPayouts]
+([Id],[DriverId],[PaymentMonth],[TransactionId],[Amount],[Note],[Status],[PeriodStart],[PeriodEnd],[ScheduledAt],[CreatedAt])
+VALUES
+({payout.Id},{payout.DriverId},{payout.PaymentMonth},{payout.TransactionId},{payout.Amount},{payout.Note},{payout.Status},{payout.PeriodStart},{payout.PeriodEnd},{payout.ScheduledAt},{payout.CreatedAt})", ct);
+        }
+        else
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($@"
+INSERT INTO [dbo].[DriverPayouts]
+([Id],[DriverId],[TransactionId],[Amount],[Status],[PeriodStart],[PeriodEnd],[ScheduledAt],[CreatedAt])
+VALUES
+({payout.Id},{payout.DriverId},{payout.TransactionId},{payout.Amount},{payout.Status},{payout.PeriodStart},{payout.PeriodEnd},{payout.ScheduledAt},{payout.CreatedAt})", ct);
+        }
+
         Notify(driverId, "Payout scheduled", $"A payout of INR {payout.Amount:0.00} is scheduled.", "payment");
         await SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

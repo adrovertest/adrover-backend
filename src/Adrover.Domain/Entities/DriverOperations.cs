@@ -29,8 +29,10 @@ public class DriverPayout
 {
     public Guid Id { get; set; }
     public Guid DriverId { get; set; }
+    public string PaymentMonth { get; set; } = string.Empty;
     public string TransactionId { get; set; } = string.Empty;
     public decimal Amount { get; set; }
+    public string Note { get; set; } = string.Empty;
     public string Status { get; set; } = "pending";
     public string? Reference { get; set; }
     public DateTime PeriodStart { get; set; }

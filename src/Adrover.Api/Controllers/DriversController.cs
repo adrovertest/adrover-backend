@@ -17,6 +17,7 @@ namespace Adrover.Api.Controllers;
 
 [ApiController]
 [Route("api/v1/drivers")]
+[Route("v1/drivers")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed partial class DriversController(
     AdRoverDbContext db,

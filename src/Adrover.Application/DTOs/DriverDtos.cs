@@ -89,10 +89,14 @@ public sealed class DriverPlaybackRequest
 
 public sealed class DriverPayoutRequest
 {
+    [Required, RegularExpression("^[0-9]{4}-(0[1-9]|1[0-2])$")]
+    public string PaymentMonth { get; set; } = string.Empty;
     [Required, StringLength(100)]
     public string TransactionId { get; set; } = string.Empty;
     [Range(typeof(decimal), "0.01", "10000000")]
     public decimal Amount { get; set; }
+    [Required, StringLength(2000)]
+    public string Note { get; set; } = string.Empty;
     public DateTime PeriodStart { get; set; }
     public DateTime PeriodEnd { get; set; }
     public DateTime ScheduledAt { get; set; }
