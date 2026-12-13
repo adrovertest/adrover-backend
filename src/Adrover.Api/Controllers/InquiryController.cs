@@ -113,35 +113,12 @@ public sealed class InquiryController(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         var results = await service.SendAsync(inquiry, inquiryId, cancellationToken);
-        var accepted = results.Count(result => result.Accepted);
-        var simulated = results.All(result => result.Simulated);
         var emailResult = results.FirstOrDefault(result => result.Channel == "email");
-        var emailDelivered = emailResult.Accepted || emailResult.Simulated;
-        var httpStatus = simulated || accepted == 3 || emailDelivered
-            ? 200
-            : accepted == 0
-                ? 502
-                : 207;
 
-        return StatusCode(httpStatus, new
+        return Ok(new
         {
             inquiryId,
-            status = simulated
-                ? "simulated"
-                : emailDelivered
-                    ? "accepted"
-                    : accepted == 3
-                        ? "accepted"
-                        : accepted == 0
-                            ? "failed"
-                            : "partial",
-            results = results.Select(result => new
-            {
-                channel = result.Channel,
-                accepted = result.Accepted,
-                simulated = result.Simulated,
-                error = result.Error
-            })
+            status = emailResult.Simulated ? "simulated" : emailResult.Accepted ? "accepted" : "saved_notification_failed"
         });
     }
 }

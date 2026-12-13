@@ -12,6 +12,8 @@ public class AdRoverDbContext : DbContext
 
     // DbSets
     public DbSet<User> Users { get; set; } = null!;
+    public DbSet<EmailOtp> EmailOtps { get; set; } = null!;
+    public DbSet<EmailOtpSend> EmailOtpSends { get; set; } = null!;
     public DbSet<RefreshToken> RefreshTokens { get; set; } = null!;
     public DbSet<Advertisement> Advertisements { get; set; } = null!;
     public DbSet<AdPlay> AdPlays { get; set; } = null!;
@@ -34,10 +36,41 @@ public class AdRoverDbContext : DbContext
     public DbSet<AdScreenAllocation> AdScreenAllocations { get; set; } = null!;
     public DbSet<AdDailyDelivery> AdDailyDeliveries { get; set; } = null!;
 
+    // Legacy or hand-edited rows may hold empty/invalid JSON; never fail the whole query on them.
+    private static Dictionary<string, string> ReadMetadata(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return new();
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(value) ?? new();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return new();
+        }
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-        
+
+        modelBuilder.Entity<EmailOtp>(entity =>
+        {
+            entity.HasKey(x => x.EmailKey);
+            entity.Property(x => x.EmailKey).HasMaxLength(64).IsUnicode(false);
+            entity.Property(x => x.CodeHash).HasMaxLength(64).IsUnicode(false).IsRequired();
+            entity.HasIndex(x => x.ExpiresAt);
+        });
+        modelBuilder.Entity<EmailOtpSend>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EmailKey).HasMaxLength(64).IsUnicode(false).IsRequired();
+            entity.Property(x => x.IpKey).HasMaxLength(64).IsUnicode(false).IsRequired();
+            entity.HasIndex(x => new { x.EmailKey, x.CreatedAt });
+            entity.HasIndex(x => new { x.IpKey, x.CreatedAt });
+            entity.HasIndex(x => x.CreatedAt);
+        });
+
         // User configuration
         modelBuilder.Entity<User>(entity =>
         {
@@ -167,7 +200,7 @@ public class AdRoverDbContext : DbContext
                 .HasColumnType("nvarchar(max)")
                 .HasConversion(
                     v => System.Text.Json.JsonSerializer.Serialize(v, (System.Text.Json.JsonSerializerOptions?)null),
-                    v => System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v, (System.Text.Json.JsonSerializerOptions?)null) ?? new Dictionary<string, string>()
+                    v => ReadMetadata(v)
                 );
         });
 

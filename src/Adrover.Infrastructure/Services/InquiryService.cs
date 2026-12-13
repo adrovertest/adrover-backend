@@ -243,7 +243,7 @@ public sealed class InquiryService(
         catch (Exception ex)
             when (ex is MailKit.Net.Smtp.SmtpProtocolException
                 or System.Net.Sockets.SocketException
-                or IOException)
+                or IOException or TimeoutException)
         {
             logger.LogWarning("SMTP message outcome is unknown: {FailureType}.", ex.GetType().Name);
             return new("Unknown", "SMTP acceptance is unknown. Check delivery before sending another message.");
