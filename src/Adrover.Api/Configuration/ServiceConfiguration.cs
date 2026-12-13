@@ -126,6 +126,10 @@ public static class ServiceConfiguration
         services.AddHttpClient("notifications", client => client.Timeout = TimeSpan.FromSeconds(15));
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<Adrover.Backend.Services.OtpService>();
+        services.AddScoped<Adrover.Api.Services.RegistrationEmailOtpService>();
+        services.AddSingleton<Adrover.Api.Services.IRegistrationOtpSender, Adrover.Api.Services.SmtpRegistrationOtpSender>();
+        services.AddSingleton<Adrover.Api.Services.IPasswordResetSender, Adrover.Api.Services.SmtpRegistrationOtpSender>();
+        services.AddScoped<Adrover.Api.Services.PasswordResetService>();
         services.AddScoped<Adrover.Backend.Services.InquiryService>();
         services.AddScoped<Adrover.Backend.Services.IntelisaAuthService>();
 

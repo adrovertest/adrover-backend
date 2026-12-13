@@ -20,6 +20,12 @@ using Adrover.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+if (args.Contains("--email-otp-only", StringComparer.Ordinal))
+{
+    await EmailOtpRegressionChecks.RunAsync();
+    return;
+}
+
 if (!args.Contains("--provisioning-only", StringComparer.Ordinal))
 {
     await InquiryRegressionChecks.RunAsync();
@@ -42,7 +48,8 @@ builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
     ["ConnectionStrings:DefaultConnection"] = $"Server=(localdb)\\MSSQLLocalDB;Database={databaseName};Integrated Security=true;TrustServerCertificate=true",
     ["Jwt:SecretKey"] = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"),
     ["Jwt:Issuer"] = "registration-tests",
-    ["Jwt:Audience"] = "registration-tests"
+    ["Jwt:Audience"] = "registration-tests",
+    ["EmailOtp:Enabled"] = "false"
 });
 builder.Services.AddApplicationServices(builder.Configuration);
 builder.Services.AddControllers().AddApplicationPart(typeof(AuthController).Assembly);

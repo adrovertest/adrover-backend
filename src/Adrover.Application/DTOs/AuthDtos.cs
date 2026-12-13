@@ -7,7 +7,41 @@ public class RegisterRequest
     public string Password { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public string Role { get; set; } = "Client";
+    public string? EmailOtp { get; set; }
     public Adrover.Application.DTOs.Advertisement.RegistrationDraftRequest? Advertisement { get; set; }
+}
+
+public class SendEmailOtpRequest
+{
+    public string Email { get; set; } = string.Empty;
+}
+
+public class VerifyEmailOtpRequest
+{
+    public string Email { get; set; } = string.Empty;
+    public string? Code { get; set; }
+}
+
+public class CheckRegistrationPhoneRequest : VerifyEmailOtpRequest
+{
+    public string Phone { get; set; } = string.Empty;
+}
+
+public class CheckRegistrationContactRequest
+{
+    public string? Email { get; set; }
+    public string? Phone { get; set; }
+}
+
+public class PasswordResetRequest
+{
+    public string Email { get; set; } = string.Empty;
+}
+
+public class CompletePasswordResetRequest : PasswordResetRequest
+{
+    public string Code { get; set; } = string.Empty;
+    public string NewPassword { get; set; } = string.Empty;
 }
 
 public class LoginRequest

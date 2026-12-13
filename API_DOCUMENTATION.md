@@ -288,39 +288,135 @@ by these tests.
 
 ## Authentication Endpoints
 
-### 1. Register User
-**POST** `/auth/register`
+### Client password recovery
 
-**Request Body:**
+POST `/api/v1/auth/password-reset/check-email` with `{ "email": "user@example.com" }`
+to check eligibility before presenting the send option. It returns 200 for an
+active client, 404 for an unknown or ineligible account, and 400 for invalid
+email. It shares the registration contact-check limit of 20 requests per minute
+per server-observed IP, per instance. This endpoint intentionally discloses
+account eligibility; use shared ingress abuse protection before production.
+The send endpoint independently rechecks eligibility, as account status may change.
+
+POST `/api/v1/auth/password-reset/send` with `{ "email": "user@example.com" }`.
+For valid addresses, a 200 response gives the same generic message whether an
+active client exists or not. POST `/api/v1/auth/password-reset/complete` with
+`email`, the six-digit `code` as a string, and `newPassword`. The password must
+have at least eight characters with uppercase, lowercase, a digit, and one of
+`!@#$%^&*`, and be no more than 72 UTF-8 bytes.
+
+Reset codes are separate from registration codes, valid for ten minutes,
+limited to five failed attempts, and consumed atomically with the password
+change. Resending replaces the previous code. Reset requests are limited to
+three per email per 15 minutes and 20 per server-observed IP per hour, including
+unknown addresses and failed deliveries; 429 means wait before trying again.
+SMTP or database failures return 503. Set the existing `EmailOtp:HmacKey` and
+`Smtp:*` settings and apply `database/migrations/20261213-email-otp.sql` first.
+The server-observed IP must be configured safely behind trusted proxies; a shared
+proxy IP can cause users to share the limit. The endpoint can still reveal account
+existence via timing or delivery errors; use shared ingress abuse protection.
+A completed reset revokes refresh tokens, but already-issued access tokens remain
+valid until they expire (normally 15 minutes). This flow only resets active
+Client accounts; admin and driver access is unchanged.
+
+### 1. New advertiser email verification and registration
+
+First call **POST** `/api/v1/auth/email-otp/send` with:
+
+```json
+{ "email": "user@example.com" }
+```
+
+A successful submission returns HTTP 200 and the usual response envelope:
+
+```json
+{
+  "success": true,
+  "data": null,
+  "message": "If delivery is available, a verification code has been sent.",
+  "errors": null,
+  "timestamp": "2026-12-13T00:00:00Z"
+}
+```
+
+For inline feedback, call **POST** `/api/v1/auth/email-otp/verify` with
+`{ "email": "user@example.com", "code": "012345" }`. A correct code returns
+200 without consuming it; incorrect or expired codes return 400, and failed
+checks share the five-attempt limit with registration. Verification does not
+extend the ten-minute expiry.
+
+Then call **POST** `/api/v1/auth/register` with the same email and the six-digit
+code as a string (including leading zeroes), together with the existing fields:
+
 ```json
 {
   "email": "user@example.com",
   "phone": "919876543210",
   "password": "SecurePassword@123",
   "fullName": "John Doe",
-  "role": "Client"
+  "role": "Client",
+  "emailOtp": "012345"
 }
 ```
 
-**Response (201 Created):**
-```json
-{
-  "success": true,
-  "data": {
-    "userId": "uuid",
-    "email": "user@example.com",
-    "fullName": "John Doe",
-    "role": "Client"
-  },
-  "message": "User registered successfully"
-}
-```
+The existing optional `advertisement` registration draft can also be supplied.
+A successful registration returns HTTP 200 with the existing `UserDto` in `data`,
+including `id`, `email`, `phone`, `fullName`, `role`, and `isEmailVerified: true`.
+The code is bound to the trimmed, lowercased email, expires after ten minutes,
+permits five failed attempts, and is consumed together with account/draft creation.
+A resend replaces the previous code. Registration always rechecks the code,
+even after a successful inline verification.
 
-**Error Codes:**
-- `AUTH_001` - Email already exists
-- `AUTH_002` - Invalid email format
-- `AUTH_003` - Password does not meet requirements
-- `AUTH_004` - Invalid phone number
+Send returns 400 for an invalid address, 409 if that email is already registered,
+and 503 if storage, configuration, SMTP or the delivery lock is unavailable.
+The public send endpoint reveals whether an email is registered. For field-blur
+feedback, POST `/api/v1/auth/registration/check-contact` with exactly one of
+`email` or `phone`; it returns 200 if available, 409 if registered, and 400 for
+invalid input. This check is limited to 20 requests per minute per server-observed
+IP per instance; it does not limit OTP sends. It exposes email and phone account
+membership, so add shared abuse protection at the ingress before production.
+After email verification, POST `/api/v1/auth/registration/check-phone` with `email`, `code` and `phone` to check
+a 10–20 digit mobile number: 200 means available and 409 means already registered.
+The code is revalidated and the final registration checks conflicts again.
+There is no application-level resend
+cooldown or hourly send limit. Concurrent sends for the same email are serialized;
+only the latest code works. Registration returns 400 for a missing, incorrect,
+expired, or used code; 409 for a duplicate email, phone, or draft ID; and 503 on
+verification/storage failure. These responses use `{ "success": false, "data": null, "message": "...", ... }`.
+Existing request validation errors retain the application's existing error format.
+An SMTP acceptance is not a guarantee of inbox delivery; on 503 delivery may be
+uncertain. Request a new code rather than relying on an earlier one. Login for
+existing accounts does not require email verification, and the migration does not
+alter existing users.
+
+#### Deployment
+
+1. Apply `database/migrations/20261213-email-otp.sql` to the shared SQL Server
+   database first. It is additive and rerunnable. All instances need access to
+   the same database and permission to use transaction-owned `sp_getapplock`.
+2. Set `EmailOtp:HmacKey` to the same independently generated, secret Base64 key
+   of at least 32 random bytes on every instance; keep it in a secret store, not
+   source control. Rotation invalidates outstanding codes. Do not reuse the JWT key.
+3. Configure the existing `Smtp:Host`, `Smtp:Port`, `Smtp:Username`,
+   `Smtp:Password`, `Smtp:FromEmail`, optional `Smtp:FromName` and optional
+   `Smtp:ReplyTo` in deployment configuration. For Zoho CPaaS, use the SMTP host,
+   authenticated sender and credentials provided for your account/region with
+   port 587 and STARTTLS. Port 465 uses implicit TLS; other ports require
+   STARTTLS. No plaintext fallback is supported. Provider acceptance and sender
+   authorization must be verified in the target environment.
+4. Verification is **enabled by default** and fails closed if the key, database,
+   or SMTP service is unavailable. For a staged rollout only, set
+   `EmailOtp:Enabled=false` consistently on every instance before deploying this
+   backend; this temporarily permits legacy unverified registration. After the
+   migration and configuration are ready, deploy the OTP-aware frontend and
+   enable verification across all instances together. Do not leave it disabled.
+   Enabling it before the new frontend is live blocks legacy registrations.
+
+There is no application-level limit on OTP sends. This can lead to unwanted
+email, provider charges, and repeated code guesses if exposed publicly; add
+appropriate abuse protection at the ingress before production. The five-attempt
+limit applies per code and resets when a new code is sent. OTPs and SMTP
+credentials must not be logged. Expired challenges are pruned on sends.
 
 ---
 
