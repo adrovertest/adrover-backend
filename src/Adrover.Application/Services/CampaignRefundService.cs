@@ -112,20 +112,31 @@ public sealed class CampaignRefundService(
 
     public async Task<CampaignRefundSummaryDto> GetSummaryAsync(Guid id, bool refresh)
     {
+        var status = await db.Advertisements.AsNoTracking().Where(a => a.Id == id)
+            .Select(a => (AdvertisementStatus?)a.Status).SingleOrDefaultAsync()
+            ?? throw new NotFoundException("Advertisement not found.");
+        // Only rejected campaigns have refunds to refresh; everything else is a plain read.
+        if (status != AdvertisementStatus.Rejected) return await ReadSummaryAsync(id, status);
         await using var transaction = await db.Database.BeginTransactionAsync();
         await db.Advertisements.FromSqlInterpolated(
             $"SELECT * FROM [Advertisements] WITH (UPDLOCK) WHERE [Id] = {id}").LoadAsync();
         var ad = await db.Advertisements.SingleOrDefaultAsync(a => a.Id == id)
             ?? throw new NotFoundException("Advertisement not found.");
         if (refresh) await RefundAsync(ad, submit: false);
+        var summary = await ReadSummaryAsync(id, ad.Status);
+        await transaction.CommitAsync();
+        return summary;
+    }
+
+    private async Task<CampaignRefundSummaryDto> ReadSummaryAsync(Guid id, AdvertisementStatus status)
+    {
         var payments = await db.Payments.AsNoTracking().Where(p => p.AdvertisementId == id
             && (p.Status == PaymentStatus.Completed || p.Status == PaymentStatus.Refunded))
             .OrderBy(p => p.CreatedAt).ToListAsync();
-        await transaction.CommitAsync();
         return new()
         {
             AdvertisementId = id,
-            AdvertisementStatus = ad.Status.ToString(),
+            AdvertisementStatus = status.ToString(),
             Refunds = payments.Select(p => new CampaignRefundDto
             {
                 PaymentRecordId = p.Id, Amount = p.Amount, Currency = p.Currency, PaymentMethod = p.PaymentMethod,

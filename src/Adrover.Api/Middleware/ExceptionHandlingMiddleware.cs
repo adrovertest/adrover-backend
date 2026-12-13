@@ -100,6 +100,38 @@ public class ExceptionHandlingMiddleware
                     }
                 }
             },
+            Adrover.Application.Exceptions.NotFoundException appNotFound => new
+            {
+                statusCode = StatusCodes.Status404NotFound,
+                errorResponse = new ApiErrorResponse
+                {
+                    Error = new ErrorDetails { Code = "NOT_FOUND", Message = appNotFound.Message }
+                }
+            },
+            Adrover.Application.Exceptions.AuthenticationException appAuth => new
+            {
+                statusCode = StatusCodes.Status401Unauthorized,
+                errorResponse = new ApiErrorResponse
+                {
+                    Error = new ErrorDetails { Code = "AUTH_ERROR", Message = appAuth.Message }
+                }
+            },
+            Adrover.Application.Exceptions.AuthorizationException appAuthz => new
+            {
+                statusCode = StatusCodes.Status403Forbidden,
+                errorResponse = new ApiErrorResponse
+                {
+                    Error = new ErrorDetails { Code = "AUTHZ_ERROR", Message = appAuthz.Message }
+                }
+            },
+            Adrover.Application.Exceptions.ApplicationException appEx => new
+            {
+                statusCode = StatusCodes.Status400BadRequest,
+                errorResponse = new ApiErrorResponse
+                {
+                    Error = new ErrorDetails { Code = "VALIDATION_ERROR", Message = appEx.Message }
+                }
+            },
             _ => new
             {
                 statusCode = StatusCodes.Status500InternalServerError,

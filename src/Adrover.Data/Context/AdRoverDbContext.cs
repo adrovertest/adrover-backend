@@ -34,6 +34,20 @@ public class AdRoverDbContext : DbContext
     public DbSet<AdScreenAllocation> AdScreenAllocations { get; set; } = null!;
     public DbSet<AdDailyDelivery> AdDailyDeliveries { get; set; } = null!;
 
+    // Legacy or hand-edited rows may hold empty/invalid JSON; never fail the whole query on them.
+    private static Dictionary<string, string> ReadMetadata(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return new();
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(value) ?? new();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return new();
+        }
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -167,7 +181,7 @@ public class AdRoverDbContext : DbContext
                 .HasColumnType("nvarchar(max)")
                 .HasConversion(
                     v => System.Text.Json.JsonSerializer.Serialize(v, (System.Text.Json.JsonSerializerOptions?)null),
-                    v => System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v, (System.Text.Json.JsonSerializerOptions?)null) ?? new Dictionary<string, string>()
+                    v => ReadMetadata(v)
                 );
         });
 
