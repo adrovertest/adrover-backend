@@ -296,7 +296,7 @@ public class AdRoverDbContext : DbContext
         });
         modelBuilder.Entity<DriverPayout>(entity =>
         {
-            entity.HasIndex(e => e.TransactionId).IsUnique();
+            entity.HasIndex(e => e.TransactionId);
             entity.Property(e => e.PaymentMonth).HasMaxLength(7);
             entity.Property(e => e.TransactionId).HasMaxLength(100);
             entity.Property(e => e.Amount).HasPrecision(18, 2);
