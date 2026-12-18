@@ -20,4 +20,6 @@ public class Driver
     public string? Address { get; set; }
     public string? PreferredLanguage { get; set; }
     public string? PhotoBlobName { get; set; }
+    public string? LicenseImageBlobName { get; set; }
+    public string? EnquiryMessage { get; set; }
 }

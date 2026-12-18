@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Adrover.Application.DTOs;
@@ -27,6 +28,127 @@ public sealed partial class DriversController(
     IConfiguration configuration,
     ILogger<DriversController> logger) : ControllerBase
 {
+    [HttpPost("enquiry")]
+    [AllowAnonymous]
+    [EnableRateLimiting("registration-contact")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(6 * 1024 * 1024)]
+    public async Task<IActionResult> SubmitDriverEnquiry(
+        [FromForm] string fullName,
+        [FromForm] string phone,
+        [FromForm] string email,
+        [FromForm] string vehicleNumber,
+        [FromForm] string vehicleModel,
+        [FromForm] string city,
+        [FromForm] string? message,
+        [FromForm] IFormFile? licenseFile,
+        CancellationToken ct)
+    {
+        var name = fullName?.Trim() ?? string.Empty;
+        var normalizedPhone = NormalizePhone(phone ?? string.Empty);
+        var normalizedEmail = email?.Trim().ToLowerInvariant() ?? string.Empty;
+        var vehicle = vehicleNumber?.Trim().ToUpperInvariant() ?? string.Empty;
+        var model = vehicleModel?.Trim() ?? string.Empty;
+        var area = city?.Trim() ?? string.Empty;
+        var enquiryMessage = message?.Trim();
+
+        if (name.Length is < 1 or > 120 || normalizedPhone == null
+            || normalizedEmail.Length > 254 || !Regex.IsMatch(normalizedEmail, @"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+            || !Regex.IsMatch(vehicle, "^[A-Z0-9]{6,15}$") || model.Length is < 1 or > 120
+            || area.Length is < 1 or > 120 || enquiryMessage?.Length > 2000)
+            throw new BusinessLogicException("Enter valid driver contact, vehicle, city, and message details.");
+
+        string? contentType = null;
+        string? extension = null;
+        byte[]? licenseBytes = null;
+        if (licenseFile != null)
+        {
+            if (licenseFile.Length is <= 0 or > 5 * 1024 * 1024)
+                throw new BusinessLogicException("Upload a PDF, JPEG, or PNG license no larger than 5 MB.");
+            await using var licenseStream = licenseFile.OpenReadStream();
+            using var buffer = new MemoryStream();
+            await licenseStream.CopyToAsync(buffer, ct);
+            licenseBytes = buffer.ToArray();
+            var isPdf = licenseBytes.Length >= 5 && Encoding.ASCII.GetString(licenseBytes, 0, 5) == "%PDF-";
+            var isPng = licenseBytes.Length >= 8 && licenseBytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+            var isJpeg = licenseBytes.Length >= 3 && licenseBytes[0] == 255 && licenseBytes[1] == 216 && licenseBytes[2] == 255;
+            if (isPdf && licenseFile.ContentType == "application/pdf")
+            {
+                contentType = "application/pdf";
+                extension = "pdf";
+            }
+            else if (isPng && licenseFile.ContentType == "image/png")
+            {
+                contentType = "image/png";
+                extension = "png";
+            }
+            else if (isJpeg && licenseFile.ContentType == "image/jpeg")
+            {
+                contentType = "image/jpeg";
+                extension = "jpg";
+            }
+            else
+            {
+                throw new BusinessLogicException("The license file must be a valid PDF, JPEG, or PNG.");
+            }
+        }
+
+        if (await db.Drivers.AnyAsync(d => d.Phone == normalizedPhone || d.VehicleNumber == vehicle, ct))
+            return Conflict(new { message = "A driver with this phone number or vehicle number already exists." });
+
+        var driverId = Guid.NewGuid();
+        var driver = new Driver
+        {
+            Id = driverId,
+            FullName = name,
+            Phone = normalizedPhone,
+            Email = normalizedEmail,
+            VehicleNumber = vehicle,
+            VehicleModel = model,
+            ServiceArea = area,
+            ScreenId = string.Empty,
+            Status = "Inactive",
+            IsActive = false,
+            PasswordHash = passwords.HashPassword(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))),
+            CreatedBy = "DriverEnquiry",
+            CreatedAt = DateTime.UtcNow,
+            EnquiryMessage = string.IsNullOrWhiteSpace(enquiryMessage) ? null : enquiryMessage
+        };
+
+        if (licenseBytes != null && contentType != null && extension != null)
+        {
+            var container = configuration["AzureBlob:ContainerNameDriverLicenses"] ?? "driver-licenses";
+            var advertisementsContainer = configuration["AzureBlob:ContainerNameAdvertisements"] ?? "advertisements";
+            if (string.Equals(container, advertisementsContainer, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Driver licenses must use a dedicated container, not the advertisements container.");
+            var prefix = (configuration["AzureBlob:DriverLicensePrefix"] ?? "drivers").Trim('/');
+            if (string.IsNullOrWhiteSpace(prefix) || prefix.Contains('\\'))
+                throw new InvalidOperationException("AzureBlob:DriverLicensePrefix must be a valid blob prefix.");
+            var blobPath = $"{prefix}/{driverId}/{Guid.NewGuid():N}.{extension}";
+            await using var licenseContent = new MemoryStream(licenseBytes, writable: false);
+            driver.LicenseImageBlobName = await files.UploadPrivateFileAsync(container, blobPath, licenseContent, contentType);
+        }
+
+        db.Drivers.Add(driver);
+        try
+        {
+            await SaveChangesAsync(ct);
+        }
+        catch
+        {
+            if (driver.LicenseImageBlobName != null)
+            {
+                await files.DeleteFileAsync(
+                    configuration["AzureBlob:ContainerNameDriverLicenses"] ?? "driver-licenses",
+                    driver.LicenseImageBlobName);
+            }
+            throw;
+        }
+
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new { driverId, status = "Inactive", licenseUploaded = driver.LicenseImageBlobName != null });
+    }
+
     [HttpPost("auth/login")]
     [AllowAnonymous]
     [EnableRateLimiting("driver-login")]
@@ -85,6 +207,7 @@ public sealed partial class DriversController(
     public async Task<IActionResult> GetDrivers(CancellationToken cancellationToken)
     {
         var drivers = await db.Drivers.AsNoTracking()
+            .Where(d => d.IsActive && d.Status != "Inactive")
             .OrderBy(d => d.FullName)
             .Select(d => new DriverDto
             {
@@ -105,6 +228,94 @@ public sealed partial class DriversController(
             .ToListAsync(cancellationToken);
         Response.Headers.CacheControl = "no-store";
         return Ok(new ApiResponse<List<DriverDto>> { Success = true, Data = drivers });
+    }
+
+    [HttpGet("inactive")]
+    [Authorize(Roles = "SuperAdmin")]
+    public async Task<IActionResult> GetInactiveDrivers(CancellationToken cancellationToken)
+    {
+        var drivers = await db.Drivers.AsNoTracking()
+            .Where(d => d.Status == "Inactive")
+            .OrderByDescending(d => d.CreatedAt)
+            .Select(d => new InactiveDriverDto
+            {
+                Id = d.Id,
+                FullName = d.FullName,
+                Phone = d.Phone,
+                Email = d.Email,
+                VehicleNumber = d.VehicleNumber,
+                VehicleModel = d.VehicleModel,
+                ServiceArea = d.ServiceArea,
+                ScreenId = d.ScreenId,
+                Status = d.Status,
+                IsActive = d.IsActive,
+                EnquiryMessage = d.EnquiryMessage,
+                LicenseImageBlobName = d.LicenseImageBlobName,
+                CreatedAt = d.CreatedAt,
+                UpdatedAt = d.UpdatedAt,
+                LastLoginAt = d.LastLoginAt
+            })
+            .ToListAsync(cancellationToken);
+
+        var container = configuration["AzureBlob:ContainerNameDriverLicenses"] ?? "driver-licenses";
+        foreach (var driver in drivers)
+        {
+            if (string.IsNullOrWhiteSpace(driver.LicenseImageBlobName))
+                continue;
+
+            try
+            {
+                driver.LicenseImageUrl = await files.GenerateSasUrlAsync(
+                    container,
+                    driver.LicenseImageBlobName,
+                    TimeSpan.FromMinutes(15));
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to generate SAS URL for driver {DriverId} license blob {BlobName}", driver.Id, driver.LicenseImageBlobName);
+            }
+        }
+
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new ApiResponse<List<InactiveDriverDto>> { Success = true, Data = drivers });
+    }
+
+    [HttpPost("{id:guid}/approve")]
+    [Authorize(Roles = "SuperAdmin")]
+    public async Task<IActionResult> ApproveDriver(Guid id, CancellationToken cancellationToken)
+    {
+        var driver = await db.Drivers.SingleOrDefaultAsync(d => d.Id == id, cancellationToken);
+        if (driver == null)
+            return NotFound(new { message = "Driver not found." });
+
+        if (driver.Status != "Inactive")
+            throw new BusinessLogicException("Only inactive drivers can be approved.");
+
+        driver.Status = "Available";
+        driver.IsActive = true;
+        driver.UpdatedAt = DateTime.UtcNow;
+
+        await SaveChangesAsync(cancellationToken);
+        return Ok(new ApiResponse<DriverDto> { Success = true, Data = MapDriver(driver) });
+    }
+
+    [HttpPost("{id:guid}/reject")]
+    [Authorize(Roles = "SuperAdmin")]
+    public async Task<IActionResult> RejectDriver(Guid id, CancellationToken cancellationToken)
+    {
+        var driver = await db.Drivers.SingleOrDefaultAsync(d => d.Id == id, cancellationToken);
+        if (driver == null)
+            return NotFound(new { message = "Driver not found." });
+
+        if (driver.Status != "Inactive")
+            throw new BusinessLogicException("Only inactive drivers can be rejected.");
+
+        driver.Status = "Rejected";
+        driver.IsActive = false;
+        driver.UpdatedAt = DateTime.UtcNow;
+
+        await SaveChangesAsync(cancellationToken);
+        return Ok(new ApiResponse<DriverDto> { Success = true, Data = MapDriver(driver) });
     }
 
     [HttpPost]
@@ -434,8 +645,8 @@ public sealed partial class DriversController(
             throw new BusinessLogicException("Enter a vehicle number containing 6-15 letters and digits.");
         if (!Regex.IsMatch(screen, "^[A-Z0-9-]{3,50}$"))
             throw new BusinessLogicException("Enter a screen ID of 3-50 letters, digits or hyphens.");
-        if (request.Status is not ("Available" or "Assigned" or "Maintenance"))
-            throw new BusinessLogicException("Choose a valid driver availability.");
+        if (request.Status is not ("Available" or "Assigned" or "Maintenance" or "Inactive"))
+            throw new BusinessLogicException("Choose a valid driver status.");
 
         var duplicate = await db.Drivers.AsNoTracking()
             .Where(d => d.Id != driver.Id && (d.Phone == phone || d.VehicleNumber == vehicle || d.ScreenId == screen))

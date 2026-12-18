@@ -277,6 +277,8 @@ public class AdRoverDbContext : DbContext
             entity.Property(e => e.Address).HasMaxLength(300);
             entity.Property(e => e.PreferredLanguage).HasMaxLength(2);
             entity.Property(e => e.PhotoBlobName).HasMaxLength(500);
+            entity.Property(e => e.LicenseImageBlobName).HasMaxLength(500);
+            entity.Property(e => e.EnquiryMessage).HasMaxLength(2000);
         });
 
         modelBuilder.Entity<DriverAssignment>(entity =>

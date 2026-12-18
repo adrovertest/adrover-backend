@@ -163,3 +163,23 @@ public sealed class DriverDto
     public DateTime? UpdatedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }
 }
+
+public sealed class InactiveDriverDto
+{
+    public Guid Id { get; set; }
+    public string FullName { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string VehicleNumber { get; set; } = string.Empty;
+    public string VehicleModel { get; set; } = string.Empty;
+    public string ServiceArea { get; set; } = string.Empty;
+    public string ScreenId { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public bool IsActive { get; set; }
+    public string? EnquiryMessage { get; set; }
+    public string? LicenseImageBlobName { get; set; }
+    public string? LicenseImageUrl { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public DateTime? LastLoginAt { get; set; }
+}

@@ -10,6 +10,91 @@ namespace Adrover.Api.Controllers;
 
 public sealed partial class DriversController
 {
+    [HttpPost("{driverId:guid}/license-image")]
+    [Authorize(Roles = "SuperAdmin")]
+    [RequestSizeLimit(6 * 1024 * 1024)]
+    public async Task<IActionResult> UploadDriverLicenseImage(Guid driverId, [FromForm] IFormFile image, CancellationToken ct)
+    {
+        if (image == null || image.Length is <= 0 or > 5 * 1024 * 1024)
+            throw new BusinessLogicException("Upload a JPEG or PNG image no larger than 5 MB.");
+
+        var driver = await db.Drivers.SingleOrDefaultAsync(d => d.Id == driverId, ct);
+        if (driver == null) return NotFound(new { message = "Driver not found." });
+
+        await using var input = image.OpenReadStream();
+        using var buffer = new MemoryStream();
+        await input.CopyToAsync(buffer, ct);
+        var bytes = buffer.ToArray();
+        var isPng = bytes.Length >= 8 && bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+        var isJpeg = bytes.Length >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255;
+        if ((!isPng || image.ContentType != "image/png") && (!isJpeg || image.ContentType != "image/jpeg"))
+            throw new BusinessLogicException("The file must contain a JPEG or PNG image.");
+
+        var container = configuration["AzureBlob:ContainerNameDriverLicenses"] ?? "driver-licenses";
+        var advertisementsContainer = configuration["AzureBlob:ContainerNameAdvertisements"] ?? "advertisements";
+        if (string.Equals(container, advertisementsContainer, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Driver licenses must use a dedicated container, not the advertisements container.");
+        var prefix = (configuration["AzureBlob:DriverLicensePrefix"] ?? "drivers").Trim('/');
+        if (string.IsNullOrWhiteSpace(prefix) || prefix.Contains('\\'))
+            throw new InvalidOperationException("AzureBlob:DriverLicensePrefix must be a valid blob prefix.");
+        var contentType = isPng ? "image/png" : "image/jpeg";
+        var extension = isPng ? "png" : "jpg";
+        var blobPath = $"{prefix}/{driverId}/{Guid.NewGuid():N}.{extension}";
+        buffer.Position = 0;
+        var storedPath = await files.UploadPrivateFileAsync(container, blobPath, buffer, contentType);
+
+        driver.LicenseImageBlobName = storedPath;
+        driver.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Ok(new { driverId, blobPath = storedPath, contentType });
+    }
+
+    [HttpGet("payouts")]
+    [Authorize(Roles = "SuperAdmin")]
+    public async Task<IActionResult> GetAllDriverPayouts(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var items = await (
+            from payout in db.DriverPayouts.AsNoTracking()
+            join driver in db.Drivers.AsNoTracking() on payout.DriverId equals driver.Id
+            orderby payout.CreatedAt descending, payout.Id
+            select new
+            {
+                payout.Id,
+                payout.DriverId,
+                driverName = driver.FullName,
+                driverPhone = driver.Phone,
+                driver.VehicleNumber,
+                payout.PaymentMonth,
+                payout.TransactionId,
+                payout.Amount,
+                payout.Note,
+                payout.Status,
+                payout.Reference,
+                payout.PeriodStart,
+                payout.PeriodEnd,
+                payout.ScheduledAt,
+                payout.PaidAt,
+                payout.CreatedAt
+            }).ToListAsync(ct);
+        return Ok(new { items });
+    }
+
+    [HttpGet("{driverId:guid}/payouts/history")]
+    [Authorize(Roles = "SuperAdmin")]
+    public async Task<IActionResult> GetDriverPayoutHistory(Guid driverId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!await db.Drivers.AnyAsync(d => d.Id == driverId, ct))
+            return NotFound(new { message = "Driver not found." });
+
+        var items = await db.DriverPayouts.AsNoTracking()
+            .Where(p => p.DriverId == driverId)
+            .OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id)
+            .ToListAsync(ct);
+        return Ok(new { items });
+    }
+
     [HttpGet("{driverId:guid}/operations")]
     [Authorize(Roles = "SuperAdmin")]
     public async Task<IActionResult> GetOperations(Guid driverId, CancellationToken ct)

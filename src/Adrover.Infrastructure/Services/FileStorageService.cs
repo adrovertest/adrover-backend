@@ -1,4 +1,5 @@
 using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
 using Azure.Storage.Sas;
 
 namespace Adrover.Infrastructure.Services;
@@ -9,6 +10,7 @@ namespace Adrover.Infrastructure.Services;
 public interface IFileStorageService
 {
     Task<string> UploadFileAsync(string containerName, string fileName, Stream fileStream);
+    Task<string> UploadPrivateFileAsync(string containerName, string blobName, Stream fileStream, string contentType);
     Task<bool> DeleteFileAsync(string containerName, string fileName);
     Task<Stream> DownloadFileAsync(string containerName, string fileName);
     Task<string> GenerateSasUrlAsync(string containerName, string fileName, TimeSpan expiration);
@@ -45,6 +47,31 @@ public class AzureBlobStorageService : IFileStorageService
         await blobClient.UploadAsync(fileStream, overwrite: true);
 
         return blobClient.Uri.ToString();
+    }
+
+    public async Task<string> UploadPrivateFileAsync(string containerName, string blobName, Stream fileStream, string contentType)
+    {
+        if (_blobServiceClient == null)
+            throw new InvalidOperationException("Azure Blob Storage is not configured. Check your connection string in appsettings.json");
+
+        var containerClient = _blobServiceClient.GetBlobContainerClient(containerName);
+        await containerClient.CreateIfNotExistsAsync(publicAccessType: PublicAccessType.None);
+        var containerProperties = await containerClient.GetPropertiesAsync();
+        if (containerProperties.Value.PublicAccess == PublicAccessType.Blob)
+        {
+            await containerClient.SetAccessPolicyAsync(PublicAccessType.None);
+            containerProperties = await containerClient.GetPropertiesAsync();
+        }
+        if (containerProperties.Value.PublicAccess == PublicAccessType.Blob)
+            throw new InvalidOperationException("Unable to make the driver license container private.");
+
+        var blobClient = containerClient.GetBlobClient(blobName);
+        await blobClient.UploadAsync(fileStream, new BlobUploadOptions
+        {
+            HttpHeaders = new BlobHttpHeaders { ContentType = contentType }
+        });
+
+        return blobName;
     }
 
     public async Task<bool> DeleteFileAsync(string containerName, string fileName)
